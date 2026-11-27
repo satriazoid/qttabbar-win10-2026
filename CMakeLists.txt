@@ -10,5 +10,9 @@ add_library(QTTabBarLite SHARED
 )
 
 target_compile_definitions(QTTabBarLite PRIVATE LITE UNICODE _UNICODE)
-target_link_libraries(QTTabBarLite PRIVATE ole32 shell32 user32 gdi32 advapi32 shlwapi)
+target_link_libraries(QTTabBarLite PRIVATE ole32 shell32 user32 gdi32 advapi32 shlwapi comctl32)
+target_compile_options(QTTabBarLite PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
+if(MSVC)
+    target_compile_options(QTTabBarLite PRIVATE /EHsc)
+endif()
 set_target_properties(QTTabBarLite PROPERTIES OUTPUT_NAME "QTTabBarLite" PREFIX "")

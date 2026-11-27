@@ -1,16 +1,79 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#ifndef WINVER
+#define WINVER 0x0600
+#endif
+
 #include <windows.h>
+#include <windowsx.h>
+#include <commctrl.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <strsafe.h>
+#include <cstdlib>
 #include <vector>
 #include <string>
 
-// {QTBA0001-0000-0000-0000-000000000001}
+// {71544241-0001-0000-0000-000000000001}
 static const CLSID CLSID_QTTabBarLite =
     {0x71544241,0x0001,0x0000,{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01}};
 
 static HINSTANCE g_hInst = nullptr;
-static LONG g_lockCount = 0;
+static volatile LONG g_lockCount = 0;
+
+// ---------------- Config (Phase 3: minimal manual parser) ----------------
+struct LiteConfig {
+    int tabW = 120;
+    int tabH = 29;
+    COLORREF colorActive   = RGB(0xF3, 0xF3, 0xF3);
+    COLORREF colorInactive = RGB(0xE1, 0xE1, 0xE1);
+    bool loaded = false;
+};
+static LiteConfig g_cfg;
+
+static int Cfg_GrabInt(const std::string& xml, const char* tag, bool* found) {
+    if (found) *found = false;
+    std::string open = "<"; open += tag; open += ">";
+    size_t p = xml.find(open);
+    if (p == std::string::npos) return 0;
+    p += open.size();
+    size_t e = xml.find('<', p);
+    if (e == std::string::npos) return 0;
+    if (found) *found = true;
+    return atoi(xml.substr(p, e - p).c_str());
+}
+
+static void LoadConfig() {
+    if (g_cfg.loaded) return;
+    g_cfg.loaded = true;
+    wchar_t path[MAX_PATH];
+    if (!GetModuleFileNameW(g_hInst, path, MAX_PATH)) return;
+    if (!PathRemoveFileSpecW(path)) return;
+    if (!PathAppendW(path, L"QTTabBarLiteConfig.xml")) return;
+
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    char* buf = new char[65536];
+    DWORD read = 0;
+    BOOL ok = ReadFile(f, buf, 65535, &read, nullptr);
+    CloseHandle(f);
+    if (!ok) { delete[] buf; return; }
+    buf[read] = 0;
+    std::string xml(buf, read);
+    delete[] buf;
+
+    bool ok = false;
+    int w = Cfg_GrabInt(xml, "TabWidth", &ok);
+    if (ok && w >= 40 && w <= 400) g_cfg.tabW = w;
+    int h = Cfg_GrabInt(xml, "TabHeight", &ok);
+    if (ok && h >= 16 && h <= 80) g_cfg.tabH = h;
+    int ca = Cfg_GrabInt(xml, "ColorActive", &ok);
+    if (ok) g_cfg.colorActive = (COLORREF)(DWORD)ca;
+    int ci = Cfg_GrabInt(xml, "ColorInactive", &ok);
+    if (ok) g_cfg.colorInactive = (COLORREF)(DWORD)ci;
+}
 
 // ---------------- Tab strip window ----------------
 static const wchar_t* TABSTRIP_CLASS = L"QTTabBarLiteTabStrip";
@@ -19,6 +82,7 @@ struct TabInfo { std::wstring title; };
 
 struct StripCtx {
     HWND hwnd = nullptr;
+    HWND parent = nullptr;
     std::vector<TabInfo> tabs;
     int active = 0;
     int tabW = 120;
@@ -34,24 +98,22 @@ static void Strip_EnsureTab(StripCtx* c, const std::wstring& t) {
 static void Strip_CloseTab(StripCtx* c, int idx) {
     if (idx < 0 || idx >= (int)c->tabs.size()) return;
     c->tabs.erase(c->tabs.begin() + idx);
-    if (c->tabs.empty()) { c->active = 0; return; }
-    if (c->active >= (int)c->tabs.size()) c->active = (int)c->tabs.size() - 1;
+    if (c->tabs.empty()) { c->active = 0; }
+    else if (c->active >= (int)c->tabs.size()) { c->active = (int)c->tabs.size() - 1; }
     InvalidateRect(c->hwnd, nullptr, TRUE);
 }
 
 static void Strip_DrawTab(HDC hdc, int x, int idx, bool active, StripCtx* c) {
     RECT r = {x, 0, x + c->tabW, c->tabH};
-    HBRUSH bg = CreateSolidBrush(active ? RGB(0xF3,0xF3,0xF3) : RGB(0xE1,0xE1,0xE1));
+    HBRUSH bg = CreateSolidBrush(active ? g_cfg.colorActive : g_cfg.colorInactive);
     FillRect(hdc, &r, bg);
     DeleteObject(bg);
-    // border
     HPEN pen = CreatePen(PS_SOLID, 1, RGB(0xC8,0xC8,0xC8));
     HPEN old = (HPEN)SelectObject(hdc, pen);
     MoveToEx(hdc, r.left, r.bottom - 1, nullptr);
     LineTo(hdc, r.right, r.bottom - 1);
     SelectObject(hdc, old);
     DeleteObject(pen);
-    // text
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(0x20,0x20,0x20));
     TextOutW(hdc, r.left + 8, (r.top + r.bottom)/2 - 8,
@@ -59,7 +121,8 @@ static void Strip_DrawTab(HDC hdc, int x, int idx, bool active, StripCtx* c) {
 }
 
 static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    StripCtx* c = g_strip;
+    StripCtx* c = (StripCtx*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (!c) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
@@ -71,27 +134,44 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             Strip_DrawTab(hdc, x, i, i == c->active, c);
             x += c->tabW;
         }
-        // "+" button
         TextOutW(hdc, x + 6, 6, L"+", 1);
         EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(lp);
-        if (x < 4 + c->tabs.size() * c->tabW) {
+        if (x < 4 + (int)c->tabs.size() * c->tabW) {
             int idx = (x - 4) / c->tabW;
-            if (idx >= 0 && idx < (int)c->tabs.size()) { c->active = idx; InvalidateRect(hwnd, nullptr, TRUE); }
+            if (idx >= 0 && idx < (int)c->tabs.size()) {
+                c->active = idx;
+                InvalidateRect(hwnd, nullptr, TRUE);
+            }
         } else {
-            c->tabs.push_back({L"New Tab"}); c->active = (int)c->tabs.size() - 1; InvalidateRect(hwnd, nullptr, TRUE);
+            c->tabs.push_back({L"New Tab"});
+            c->active = (int)c->tabs.size() - 1;
+            InvalidateRect(hwnd, nullptr, TRUE);
         }
         return 0;
     }
     case WM_MBUTTONDOWN: {
         int x = GET_X_LPARAM(lp);
-        int idx = (x - 4) / c->tabW;
-        Strip_CloseTab(c, idx);
+        if (x >= 4 && x < 4 + (int)c->tabs.size() * c->tabW)
+            Strip_CloseTab(c, (x - 4) / c->tabW);
         return 0;
     }
+    case WM_KEYDOWN: {
+        if (wp == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000) && !c->tabs.empty()) {
+            c->active = (c->active + 1) % (int)c->tabs.size();
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        }
+        break;
+    }
+    case WM_GETDLGCODE:
+        return DLGC_WANTTAB | DLGC_WANTALLKEYS;
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -101,49 +181,77 @@ static void Strip_RegisterClass() {
     wc.lpfnWndProc = StripProc;
     wc.hInstance = g_hInst;
     wc.lpszClassName = TABSTRIP_CLASS;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
     RegisterClassExW(&wc);
 }
 
 static HWND Strip_Create(HWND parent) {
+    LoadConfig();
     StripCtx* c = new StripCtx();
+    c->parent = parent;
+    c->tabW = g_cfg.tabW;
+    c->tabH = g_cfg.tabH;
+    HWND hwnd = CreateWindowExW(0, TABSTRIP_CLASS, L"", WS_CHILD | WS_VISIBLE,
+                                0, 0, 400, c->tabH, parent, nullptr, g_hInst, nullptr);
+    if (!hwnd) { delete c; return nullptr; }
+    c->hwnd = hwnd;
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)c);
     g_strip = c;
-    c->hwnd = CreateWindowExW(0, TABSTRIP_CLASS, L"", WS_CHILD | WS_VISIBLE,
-                              0, 0, 400, c->tabH, parent, nullptr, g_hInst, nullptr);
     Strip_EnsureTab(c, L"C:\\");
-    return c->hwnd;
+    return hwnd;
 }
 
 // ---------------- Frame subclass (host Explorer window) ----------------
-static WNDPROC g_origFrameProc = nullptr;
-static HWND g_frame = nullptr;
-static HWND g_stripHwnd = nullptr;
+struct FrameCtx {
+    HWND frame = nullptr;
+    HWND strip = nullptr;
+    StripCtx* stripCtx = nullptr;
+};
+static FrameCtx g_frame;
+
+static const wchar_t* FRAME_PROP = L"QTTabBarLiteFrameCtx";
 
 static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    FrameCtx* fc = (FrameCtx*)GetPropW(hwnd, FRAME_PROP);
+    if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
     switch (msg) {
     case WM_SIZE:
-        if (g_stripHwnd) {
+        if (fc->strip && fc->stripCtx) {
             RECT rc; GetClientRect(hwnd, &rc);
-            MoveWindow(g_stripHwnd, 0, 0, rc.right, g_strip->tabH, TRUE);
+            MoveWindow(fc->strip, 0, 0, rc.right, fc->stripCtx->tabH, TRUE);
         }
         break;
     case WM_NCDESTROY:
-        if (g_stripHwnd) { DestroyWindow(g_stripHwnd); g_stripHwnd = nullptr; }
-        if (g_strip) { delete g_strip; g_strip = nullptr; }
-        SetWindowSubclass(hwnd, FrameProc, 1, 0); // keep; remove below
-        RemoveWindowSubclass(hwnd, FrameProc, 1);
-        g_origFrameProc = nullptr; g_frame = nullptr;
+        if (fc->strip) { DestroyWindow(fc->strip); fc->strip = nullptr; }
+        if (fc->stripCtx) {
+            if (g_strip == fc->stripCtx) g_strip = nullptr;
+            delete fc->stripCtx;
+            fc->stripCtx = nullptr;
+        }
+        RemovePropW(hwnd, FRAME_PROP);
+        if (g_frame.frame == hwnd) {
+            g_frame.frame = nullptr;
+            g_frame.strip = nullptr;
+            g_frame.stripCtx = nullptr;
+        }
+        // DefSubclassProc auto-removes the subclass on WM_NCDESTROY.
         break;
     }
-    return CallWindowProc(g_origFrameProc, hwnd, msg, wp, lp);
+    return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 static void HookFrame(HWND frame) {
-    if (!frame || g_frame == frame) return;
-    g_frame = frame;
+    if (!frame || g_frame.frame == frame) return;
+    if (g_frame.frame) {
+        RemovePropW(g_frame.frame, FRAME_PROP);
+        RemoveWindowSubclass(g_frame.frame, FrameProc, 1);
+    }
     Strip_RegisterClass();
-    g_stripHwnd = Strip_Create(frame);
-    g_origFrameProc = (WNDPROC)GetWindowLongPtrW(frame, GWLP_WNDPROC);
+    g_frame.frame = frame;
+    g_frame.strip = Strip_Create(frame);
+    g_frame.stripCtx = g_strip;
+    if (!g_frame.strip) { g_frame.frame = nullptr; return; }
+    SetPropW(frame, FRAME_PROP, &g_frame);
     SetWindowSubclass(frame, FrameProc, 1, 0);
 }
 
@@ -153,26 +261,30 @@ public:
     QTTabBarLite() { InterlockedIncrement(&g_lockCount); }
     ~QTTabBarLite() { InterlockedDecrement(&g_lockCount); }
 
-    // IUnknown
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (riid == IID_IUnknown || riid == IID_IShellExtInit) *ppv = static_cast<IShellExtInit*>(this);
         else if (riid == IID_IObjectWithSite) *ppv = static_cast<IObjectWithSite*>(this);
-        return *ppv ? S_OK : E_NOINTERFACE;
+        else return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
     }
-    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&g_ref); }
-    STDMETHODIMP_(ULONG) Release() { LONG r = InterlockedDecrement(&g_ref); if (r == 0) { delete this; return 0; } return r; }
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_ref); }
+    STDMETHODIMP_(ULONG) Release() {
+        LONG r = InterlockedDecrement(&m_ref);
+        if (r == 0) { delete this; return 0; }
+        return r;
+    }
 
-    // IShellExtInit
     STDMETHODIMP Initialize(LPCITEMIDLIST, IDataObject*, HKEY) {
         return S_OK;
     }
 
-    // IObjectWithSite
     STDMETHODIMP SetSite(IUnknown* site) {
-        if (g_site) { g_site->Release(); g_site = nullptr; }
-        g_site = site;
+        if (m_site) { m_site->Release(); m_site = nullptr; }
+        m_site = site;
+        if (m_site) m_site->AddRef();
         if (site) {
             IShellBrowser* sb = nullptr;
             if (SUCCEEDED(site->QueryInterface(IID_IShellBrowser, (void**)&sb)) && sb) {
@@ -185,14 +297,14 @@ public:
         return S_OK;
     }
     STDMETHODIMP GetSite(REFIID riid, void** ppv) {
-        if (!g_site) return E_FAIL;
-        return g_site->QueryInterface(riid, ppv);
+        if (!m_site) return E_FAIL;
+        return m_site->QueryInterface(riid, ppv);
     }
 
 private:
-    LONG g_ref = 1;
-    IUnknown* g_site = nullptr;
-};
+    volatile LONG m_ref = 1;
+    IUnknown* m_site = nullptr;
+}; // end class QTTabBarLite
 
 // ---------------- Class factory ----------------
 class QTTabBarFactory : public IClassFactory {
@@ -204,19 +316,33 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (riid == IID_IUnknown || riid == IID_IClassFactory) *ppv = static_cast<IClassFactory*>(this);
-        return *ppv ? S_OK : E_NOINTERFACE;
+        else return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
     }
-    STDMETHODIMP_(ULONG) AddRef() { return 1; }
-    STDMETHODIMP_(ULONG) Release() { return 1; }
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_ref); }
+    STDMETHODIMP_(ULONG) Release() {
+        LONG r = InterlockedDecrement(&m_ref);
+        if (r == 0) { delete this; return 0; }
+        return r;
+    }
 
     STDMETHODIMP CreateInstance(IUnknown* outer, REFIID riid, void** ppv) {
         if (outer) return CLASS_E_NOAGGREGATION;
+        if (!ppv) return E_POINTER;
         QTTabBarLite* obj = new QTTabBarLite();
         HRESULT hr = obj->QueryInterface(riid, ppv);
         obj->Release();
         return hr;
     }
-    STDMETHODIMP LockServer(BOOL) { return S_OK; }
+    STDMETHODIMP LockServer(BOOL inc) {
+        if (inc) InterlockedIncrement(&g_lockCount);
+        else InterlockedDecrement(&g_lockCount);
+        return S_OK;
+    }
+
+private:
+    volatile LONG m_ref = 1;
 };
 
 // ---------------- Exports ----------------
@@ -248,6 +374,16 @@ STDAPI DllRegisterServer() {
     StringCchPrintfW(path, 128, L"CLSID\\%s\\InprocServer32", clsid);
     SetReg(HKEY_CLASSES_ROOT, path, nullptr, mod);
     SetReg(HKEY_CLASSES_ROOT, path, L"ThreadingModel", L"Apartment");
+    StringCchPrintfW(path, 128, L"CLSID\\%s", clsid);
+    SetReg(HKEY_CLASSES_ROOT, path, L"AppID", L"{71544241-0001-0000-0000-000000000001}");
+    // Mark approved so Explorer will load the shell extension.
+    SetReg(HKEY_LOCAL_MACHINE,
+           L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved",
+           clsid, L"QTTabBarLite");
+    // Load trigger: ShellServiceObjects loads the DLL into Explorer at startup.
+    StringCchPrintfW(path, 128,
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects\\{%s}", clsid);
+    SetReg(HKEY_LOCAL_MACHINE, path, nullptr, L"QTTabBarLite");
     return S_OK;
 }
 
@@ -255,6 +391,8 @@ STDAPI DllUnregisterServer() {
     wchar_t clsid[64]; StringFromGUID2(CLSID_QTTabBarLite, clsid, 64);
     wchar_t path[128]; StringCchPrintfW(path, 128, L"CLSID\\%s", clsid);
     RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+    RegDeleteKeyValueW(HKEY_LOCAL_MACHINE,
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved", clsid);
     return S_OK;
 }
 
