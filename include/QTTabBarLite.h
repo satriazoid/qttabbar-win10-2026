@@ -1,26 +1,8 @@
-#ifndef QTTABAR_LIGHTWEIGHT_H
-#define QTTABAR_LIGHTWEIGHT_H
+#ifndef QTTABARLITE_H
+#define QTTABARLITE_H
 
-namespace QTTabBarLite {
-
-class QTTabBarLite : public IShellBrowser {
-public:
-    QTTabBarLite();
-    virtual ~QTTabBarLite();
-
-    void RegisterServer();
-
-    bool OnOpen(bool hWnd, WPARAM wParam, PWIND iMessage);
-    bool OnClose(bool hWnd, WPARAM wParam, PWIND iMessage);
-    bool OnTabChanged(UINT id);
-    bool OnTabDoubleClick(UINT id);
-    bool OnTabMiddleClick(UINT id);
-    bool OnNavPaneEnter(UINT id);
-
-private:
-    void OpenExplorer();
-    void ShowTabBar();
-
-};
+// QTTabBarLite: single-file COM shell extension.
+// Exports: DllGetClassObject, DllCanUnloadNow, DllRegisterServer, DllUnregisterServer.
+// CLSID: {71544241-0001-0000-0000-000000000001}
 
 #endif
