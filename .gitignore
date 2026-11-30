@@ -21,3 +21,18 @@ cmake-build*/
 # Windows junk
 Thumbs.db
 Desktop.ini
+
+# Extra common Windows/project artifacts
+*.zip
+*.jar
+*.pyc
+__pycache__/
+*.swp
+*.out
+*.user
+*.desktop
+*.idl
+*.dat
+*.class
+*.res
+*.sqlite
