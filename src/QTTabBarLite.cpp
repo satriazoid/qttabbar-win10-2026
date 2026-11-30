@@ -206,6 +206,7 @@ struct FrameCtx {
     HWND frame = nullptr;
     HWND strip = nullptr;
     StripCtx* stripCtx = nullptr;
+    WNDPROC origProc = nullptr;
 };
 static FrameCtx g_frame;
 
@@ -213,7 +214,8 @@ static const wchar_t* FRAME_PROP = L"QTTabBarLiteFrameCtx";
 
 static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     FrameCtx* fc = (FrameCtx*)GetPropW(hwnd, FRAME_PROP);
-    if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
+    if (!fc) return CallWindowProcW((WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC),
+                                    hwnd, msg, wp, lp);
     switch (msg) {
     case WM_SIZE:
         if (fc->strip && fc->stripCtx) {
@@ -221,41 +223,56 @@ static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             MoveWindow(fc->strip, 0, 0, rc.right, fc->stripCtx->tabH, TRUE);
         }
         break;
-    case WM_NCDESTROY:
+    case WM_NCDESTROY: {
+        LRESULT r = CallWindowProcW(fc->origProc, hwnd, msg, wp, lp);
         if (fc->strip) { DestroyWindow(fc->strip); fc->strip = nullptr; }
         if (fc->stripCtx) {
             if (g_strip == fc->stripCtx) g_strip = nullptr;
             delete fc->stripCtx;
             fc->stripCtx = nullptr;
         }
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)fc->origProc);
         RemovePropW(hwnd, FRAME_PROP);
         if (g_frame.frame == hwnd) {
             g_frame.frame = nullptr;
             g_frame.strip = nullptr;
             g_frame.stripCtx = nullptr;
+            g_frame.origProc = nullptr;
         }
-        // DefSubclassProc auto-removes the subclass on WM_NCDESTROY.
-        break;
+        return r;
     }
-    return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    return CallWindowProcW(fc->origProc, hwnd, msg, wp, lp);
 }
 
 static void HookFrame(HWND frame) {
     if (!frame || g_frame.frame == frame) return;
     if (g_frame.frame) {
+        if (g_frame.origProc)
+            SetWindowLongPtrW(g_frame.frame, GWLP_WNDPROC, (LONG_PTR)g_frame.origProc);
         RemovePropW(g_frame.frame, FRAME_PROP);
-        RemoveWindowSubclass(g_frame.frame, FrameProc, 1);
+        g_frame.frame = nullptr;
+        g_frame.strip = nullptr;
+        g_frame.stripCtx = nullptr;
+        g_frame.origProc = nullptr;
     }
     Strip_RegisterClass();
     g_frame.frame = frame;
     g_frame.strip = Strip_Create(frame);
     g_frame.stripCtx = g_strip;
     if (!g_frame.strip) { g_frame.frame = nullptr; return; }
+    g_frame.origProc = (WNDPROC)GetWindowLongPtrW(frame, GWLP_WNDPROC);
     SetPropW(frame, FRAME_PROP, &g_frame);
-    SetWindowSubclass(frame, FrameProc, 1, 0);
+    SetWindowLongPtrW(frame, GWLP_WNDPROC, (LONG_PTR)FrameProc);
 }
 
-// ---------------- COM object ----------------
+// Correct IID_IObjectWithSite_Lite — the system header (via Zig) defines it with
+// trailing bytes 0x3d,0x73,0x52 (wrong). The real IID is 0x3c,0x4b,0xc3.
+// Named _Lite to avoid clashing with the header's DEFINE_GUID.
+static const GUID IID_IObjectWithSite_Lite = {
+    0xFC4801A3,0x2BA9,0x11CF,{0xA2,0x29,0x00,0xAA,0x00,0x3C,0x4B,0xC3}
+};
+
 class QTTabBarLite : public IShellExtInit, public IObjectWithSite {
 public:
     QTTabBarLite() { InterlockedIncrement(&g_lockCount); }
@@ -265,7 +282,7 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (riid == IID_IUnknown || riid == IID_IShellExtInit) *ppv = static_cast<IShellExtInit*>(this);
-        else if (riid == IID_IObjectWithSite) *ppv = static_cast<IObjectWithSite*>(this);
+        else if (riid == IID_IObjectWithSite_Lite) *ppv = static_cast<IObjectWithSite*>(this);
         else return E_NOINTERFACE;
         AddRef();
         return S_OK;

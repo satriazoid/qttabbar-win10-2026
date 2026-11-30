@@ -1,0 +1,23 @@
+# Build output (Zig/MinGW/CMake)
+/bin/
+/build/
+/out/
+cmake-build*/
+
+# Compiler / linker artifacts
+*.o
+*.obj
+*.a
+*.exp
+*.lib
+*.pdb
+*.dll
+*.exe
+
+# Logs / local scratch
+*.log
+*.tmp
+
+# Windows junk
+Thumbs.db
+Desktop.ini
