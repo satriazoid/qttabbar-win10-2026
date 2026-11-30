@@ -64,15 +64,15 @@ static void LoadConfig() {
     std::string xml(buf, read);
     delete[] buf;
 
-    bool ok = false;
-    int w = Cfg_GrabInt(xml, "TabWidth", &ok);
-    if (ok && w >= 40 && w <= 400) g_cfg.tabW = w;
-    int h = Cfg_GrabInt(xml, "TabHeight", &ok);
-    if (ok && h >= 16 && h <= 80) g_cfg.tabH = h;
-    int ca = Cfg_GrabInt(xml, "ColorActive", &ok);
-    if (ok) g_cfg.colorActive = (COLORREF)(DWORD)ca;
-    int ci = Cfg_GrabInt(xml, "ColorInactive", &ok);
-    if (ok) g_cfg.colorInactive = (COLORREF)(DWORD)ci;
+    bool found = false;
+    int w = Cfg_GrabInt(xml, "TabWidth", &found);
+    if (found && w >= 40 && w <= 400) g_cfg.tabW = w;
+    int h = Cfg_GrabInt(xml, "TabHeight", &found);
+    if (found && h >= 16 && h <= 80) g_cfg.tabH = h;
+    int ca = Cfg_GrabInt(xml, "ColorActive", &found);
+    if (found) g_cfg.colorActive = (COLORREF)(DWORD)ca;
+    int ci = Cfg_GrabInt(xml, "ColorInactive", &found);
+    if (found) g_cfg.colorInactive = (COLORREF)(DWORD)ci;
 }
 
 // ---------------- Tab strip window ----------------
@@ -393,6 +393,9 @@ STDAPI DllUnregisterServer() {
     RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
     RegDeleteKeyValueW(HKEY_LOCAL_MACHINE,
         L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved", clsid);
+    StringCchPrintfW(path, 128,
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects\\{%s}", clsid);
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, path);
     return S_OK;
 }
 

@@ -1,0 +1,85 @@
+# Arsitektur — QTTabBarLite
+
+## 1. Peta file
+| File | Isi |
+|---|---|
+| `src/QTTabBarLite.cpp` | Seluruh implementasi (COM + UI + config + registry). ~400 baris. |
+| `include/QTTabBarLite.h` | Header kosong/minimal (dokumentasi CLSID & export). |
+| `qttabbar-lite.def` | Daftar 4 export. |
+| `CMakeLists.txt` | `add_library(SHARED)`, link win32 libs. |
+| `configs/QTTabBarLiteConfig.xml` | Config runtime, 250 byte. |
+| `TESTPLAN.md` | Checklist uji Phase 4. |
+| `docs/` | PRD, arsitektur, roadmap, build, known issues, release. |
+
+## 2. Identitas COM
+- CLSID: `{71544241-0001-0000-0000-000000000001}`
+- ThreadingModel: `Apartment`
+- Interface: `IShellExtInit`, `IObjectWithSite`
+- Refcount: `volatile LONG m_ref` per objek + `g_lockCount` global
+  (diinkremen oleh ctor objek & factory, dekremen oleh dtor).
+
+## 3. Alur load
+```
+regsvr32 QTTabBarLite.dll
+  └─ DllRegisterServer()
+       ├─ HKCR\CLSID\{..}\InprocServer32        = path dll
+       ├─ HKCR\CLSID\{..}\InprocServer32 ThreadingModel = Apartment
+       ├─ HKCR\CLSID\{..}\AppID                 = CLSID
+       ├─ HKLM\...\Shell Extensions\Approved\{..} = "QTTabBarLite"
+       └─ HKLM\...\Explorer\ShellServiceObjects\{..} = "QTTabBarLite"
+
+Explorer start
+  └─ CoCreateInstance(CLSID)
+       ├─ DllGetClassObject → QTTabBarFactory
+       ├─ CreateInstance → QTTabBarLite
+       └─ IObjectWithSite::SetSite(site)
+            ├─ site->QueryInterface(IID_IShellBrowser)
+            ├─ IShellBrowser::GetWindow(&frame)
+            └─ HookFrame(frame)
+                 ├─ Strip_RegisterClass()
+                 ├─ Strip_Create(frame)     // child window GDI
+                 ├─ SetPropW(frame, FRAME_PROP, &g_frame)
+                 └─ SetWindowSubclass(frame, FrameProc, 1, 0)
+```
+
+## 4. UI / message flow
+- `StripProc` (child strip): `WM_PAINT` gambar tab, `WM_LBUTTONDOWN`
+  pilih tab / tambah tab, `WM_MBUTTONDOWN` tutup tab, `WM_KEYDOWN`
+  Ctrl+TAB ganti tab, `WM_GETDLGCODE` ambil semua key.
+- State per-window: `StripCtx` disimpan di `GWLP_USERDATA` milik strip.
+- `FrameProc` (host Explorer): `WM_SIZE` → strip di-`MoveWindow` ke
+  `(0,0,lebar,tabH)`; `WM_NCDESTROY` → destroy strip, hapus prop,
+  reset `g_frame`. Forward via `DefSubclassProc`.
+- State host: `FrameCtx* ` di property window `FRAME_PROP`
+  (BUKAN `GWLP_USERDATA` — jangan timpa data internal Explorer).
+
+## 5. Config
+Schema (250 byte):
+```xml
+<QTTabBarLite>
+  <TabWidth>120</TabWidth>       <!-- 40..400 -->
+  <TabHeight>29</TabHeight>      <!-- 16..80 -->
+  <ColorActive>15987699</ColorActive>     <!-- COLORREF -->
+  <ColorInactive>14803425</ColorInactive>
+</QTTabBarLite>
+```
+Parser: `Cfg_GrabInt()` cari `<tag>`…`<`, `atoi`, tanda `found`.
+Lokasi file: direktori DLL (`GetModuleFileNameW` → `PathRemoveFileSpecW`).
+Dibaca sekali (`g_cfg.loaded`).
+
+## 6. Global state (single-instance)
+| Global | Fungsi |
+|---|---|
+| `g_hInst` | HINSTANCE DLL |
+| `g_lockCount` | penentu `DllCanUnloadNow` |
+| `g_cfg` | config hasil parse |
+| `g_strip` | StripCtx aktif (pointer, juga di GWLP_USERDATA) |
+| `g_frame` | FrameCtx satu-satunya host |
+
+Implikasi: hanya SATU host frame didukung. Multi-window Explorer →
+window terakhir menang (lihat known-issues KI-3).
+
+## 7. Batasan desain v1
+- Strip digambar sebagai overlay di y=0; konten Explorer tidak digeser.
+- Tab tidak terhubung ke navigasi shell (tidak ada model tab nyata).
+- Ctrl+TAB hanya saat strip punya fokus keyboard.
