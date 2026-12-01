@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(QTTabBarLite SHARED
-    src/QTTabBarLite.cpp
+    qttabbar-lite/src/QTTabBarLite.cpp
     qttabbar-lite.def
 )
 
@@ -14,5 +14,7 @@ target_link_libraries(QTTabBarLite PRIVATE ole32 shell32 user32 gdi32 advapi32 s
 target_compile_options(QTTabBarLite PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4>)
 if(MSVC)
     target_compile_options(QTTabBarLite PRIVATE /EHsc)
+else()
+    target_link_options(QTTabBarLite PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 set_target_properties(QTTabBarLite PROPERTIES OUTPUT_NAME "QTTabBarLite" PREFIX "")

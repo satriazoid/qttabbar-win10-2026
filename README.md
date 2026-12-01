@@ -1,6 +1,6 @@
-# QTTabBarLite — Lightweight Win32 Tabbed Explorer
+# QTTabBarLite - Lightweight Win32 Tabbed Explorer
 
-A pure‑C++ extension for Windows 10/11 that adds tabbed windows inside File Explorer.
+A pure-C++ extension for Windows 10/11 that adds tabbed windows inside File Explorer.
 No .NET Framework required, no Qt libraries. Built as a single COM server (`DllRegisterServer`)
 and registered via `IShellBrowser`.
 
@@ -10,21 +10,27 @@ and registered via `IShellBrowser`.
 - Scroll within a tab.
 
 ## Requirements
-- Windows 10/11
-- Visual Studio 2019+ (MSBuild) or MinGW/Clang
+- Windows 10/11 (x64)
+- Visual Studio 2019+ (MSVC) or MinGW-w64 + CMake 3.15+
 
 ## Build
+MSVC:
 ```
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build          # builds QTTabBarLite.dll (x86-64 + win32)
+cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
 ```
-Target both `x86-64` and `win32`. Output one DLL (~300–600 KB vs multi‑MB with Qt).
+MinGW-w64:
+```
+cmake -G "MinGW Makefiles" -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+Or run `qttabbar-lite\build.cmd` (Windows) / `qttabbar-lite\build.sh` (PowerShell), which pick MSVC or MinGW automatically.
+Output: `build\QTTabBarLite.dll` (x64, single DLL). MinGW builds link the C++ runtime statically, so no MinGW runtime DLLs are needed.
 
 ## Install
-Run `qttabbar-lite\install.bat` after building:
-- copies `qttabbar-lite.dll` and `QTTabBarLiteConfig.xml`
-- runs `regsvr32 /s /u qttabbar-lite.dll`
-- launches `explorer.exe`
+- System-wide (needs admin): `register.reg` + `regsvr32 /s QTTabBarLite.dll`.
+- Per-user (no admin): `powershell -ExecutionPolicy Bypass -File register_peruser.ps1`, then restart Explorer.
+The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceObjects` entry (File Explorer loads tab extensions via ShellServiceObjects, not the legacy IE BHO).
 
 ## Test (Phase 4 checklist)
 | # | Aksi | Harapan |
@@ -37,8 +43,9 @@ Run `qttabbar-lite\install.bat` after building:
 | 6 | Event Viewer tanpa error | |
 
 ## Known issues (v1)
-- Tab switching hanya saat strip fokus keyboard (hook WM_KEYDOWN VK_TAB+VK_CONTROL).
-- Tidak terhubung ke navigasi shell (tab kosmetik).
-- Ctrl+TAB belum fully wired di fase 2 (sisi strip masih global).
+- Tabs are cosmetic; not wired to shell navigation yet.
+- Ctrl+TAB handled by a thread-local `WH_KEYBOARD` hook scoped to the Explorer UI thread.
+- Static MinGW link raises size to ~1.2 MB (MSVC ~550 KB); size trimming is future work.
+- Shell-service `IShellService` is declared locally (MinGW's `shdeprecated.h` ships a different `IShellService`).
 
 See `docs/prd.md` & `docs/architecture.md` for full design.

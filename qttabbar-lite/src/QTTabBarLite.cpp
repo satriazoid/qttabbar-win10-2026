@@ -15,6 +15,16 @@
 static const CLSID CLSID_QTTabBarLite =
     {0x71544241,0x0001,0x0000,{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01}};
 
+// Shell service interface used by ShellServiceObjects.
+// MinGW's shdeprecated.h declares a different IShellService (SetOwner),
+// so declare the real one locally with the documented IID.
+// {5836FB00-8187-11CF-A12B-00AA004AE837}
+static const IID IID_IShellServiceLocal =
+    {0x5836FB00,0x8187,0x11CF,{0xA1,0x2B,0x00,0xAA,0x00,0x4A,0xE8,0x37}};
+struct IShellService : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE SetServices(IServiceProvider* pProvider) = 0;
+};
+
 static HINSTANCE g_hInst = nullptr;
 static LONG g_lockCount = 0;
 
@@ -180,7 +190,8 @@ static FrameCtx* g_frameList = nullptr;
 static HHOOK g_keyboardHook = nullptr;
 static void UninstallKeyboardHook();
 
-static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                  UINT_PTR /*idSubclass*/, DWORD_PTR /*refData*/) {
     FrameCtx* fc = (FrameCtx*)GetPropW(hwnd, FRAME_PROP);
     if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
     if (msg == WM_SIZE && fc->strip) {
@@ -273,11 +284,12 @@ public:
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
-        if (riid == IID_IUnknown || riid == IID_IShellService)
+        if (riid == IID_IUnknown || riid == IID_IShellServiceLocal)
             *ppv = static_cast<IShellService*>(this);
         else if (riid == IID_IObjectWithSite)
             *ppv = static_cast<IObjectWithSite*>(this);
-        return *ppv ? S_OK : E_NOINTERFACE;
+        if (*ppv) { AddRef(); return S_OK; }
+        return E_NOINTERFACE;
     }
     STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_ref); }
     STDMETHODIMP_(ULONG) Release() {
@@ -308,6 +320,18 @@ public:
                 sb->GetWindow(&frame);
                 sb->Release();
                 HookFrame(frame);
+            } else {
+                // Some hosts hand us a service provider instead of a browser.
+                IServiceProvider* sp = nullptr;
+                if (SUCCEEDED(site->QueryInterface(IID_IServiceProvider, (void**)&sp)) && sp) {
+                    if (SUCCEEDED(sp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&sb)) && sb) {
+                        HWND frame = nullptr;
+                        sb->GetWindow(&frame);
+                        sb->Release();
+                        HookFrame(frame);
+                    }
+                    sp->Release();
+                }
             }
         }
         return S_OK;

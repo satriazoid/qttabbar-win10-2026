@@ -16,6 +16,11 @@ New-Item -Path $bho -Force | Out-Null
 Set-ItemProperty -Path $bho -Name '(default)' -Value 'QTTabBarLite'
 Remove-ItemProperty -Path $bho -Name 'NoExplorer' -ErrorAction SilentlyContinue
 
+# ShellServiceObjects (per-user): File Explorer instantiates this and calls IShellService::SetServices.
+$sso = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\ShellServiceObjects\$clsid"
+New-Item -Path $sso -Force | Out-Null
+Set-ItemProperty -Path $sso -Name '(default)' -Value $clsid
+
 # Also make sure it is Approved (per-user copy of the approved list is honored too).
 $ap = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved'
 New-Item -Path $ap -Force | Out-Null
