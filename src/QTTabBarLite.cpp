@@ -22,6 +22,21 @@ static const CLSID CLSID_QTTabBarLite =
 static HINSTANCE g_hInst = nullptr;
 static volatile LONG g_lockCount = 0;
 
+static void DbgLog(const char* s) {
+    HANDLE f = CreateFileW(L"C:\\Temp\\qttl.log", FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    SetFilePointer(f, 0, nullptr, FILE_END);
+    char buf[256];
+    int n = 0;
+    for (int i = 0; s[i] && i < 200; ++i) buf[n++] = s[i];
+    buf[n++] = '\n';
+    DWORD w = 0;
+    WriteFile(f, buf, n, &w, nullptr);
+    CloseHandle(f);
+}
+
 // ---------------- Config (Phase 3: minimal manual parser) ----------------
 struct LiteConfig {
     int tabW = 120;
@@ -266,10 +281,12 @@ static void HookFrame(HWND frame) {
     SetWindowLongPtrW(frame, GWLP_WNDPROC, (LONG_PTR)FrameProc);
 }
 
-// Correct IID_IObjectWithSite_Lite — the system header (via Zig) defines it with
-// trailing bytes 0x3d,0x73,0x52 (wrong). The real IID is 0x3c,0x4b,0xc3.
-// Named _Lite to avoid clashing with the header's DEFINE_GUID.
+// Explorer queries {FC4801A3-2BA9-11CF-A229-00AA003D7352} (0x3D trailing bytes)
+// on this system. Accept both that and the canonical 0x3C form so SetSite fires.
 static const GUID IID_IObjectWithSite_Lite = {
+    0xFC4801A3,0x2BA9,0x11CF,{0xA2,0x29,0x00,0xAA,0x00,0x3D,0x73,0x52}
+};
+static const GUID IID_IObjectWithSite_Canon = {
     0xFC4801A3,0x2BA9,0x11CF,{0xA2,0x29,0x00,0xAA,0x00,0x3C,0x4B,0xC3}
 };
 
@@ -279,10 +296,23 @@ public:
     ~QTTabBarLite() { InterlockedDecrement(&g_lockCount); }
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+        wchar_t g[64]; StringFromGUID2(riid, g, 64);
+        char gb[64]; WideCharToMultiByte(CP_ACP, 0, g, -1, gb, 64, nullptr, nullptr);
+        DbgLog("QI riid=");
+        {
+            char* p = gb; while (*p) p++;
+            HANDLE f = CreateFileW(L"C:\\Temp\\qttl.log", FILE_APPEND_DATA,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (f != INVALID_HANDLE_VALUE) {
+                DWORD w = 0; WriteFile(f, gb, (DWORD)(p - gb), &w, nullptr);
+                WriteFile(f, "\n", 1, &w, nullptr); CloseHandle(f);
+            }
+        }
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
         if (riid == IID_IUnknown || riid == IID_IShellExtInit) *ppv = static_cast<IShellExtInit*>(this);
-        else if (riid == IID_IObjectWithSite_Lite) *ppv = static_cast<IObjectWithSite*>(this);
+        else if (riid == IID_IObjectWithSite_Lite || riid == IID_IObjectWithSite_Canon) *ppv = static_cast<IObjectWithSite*>(this);
         else return E_NOINTERFACE;
         AddRef();
         return S_OK;
@@ -299,16 +329,21 @@ public:
     }
 
     STDMETHODIMP SetSite(IUnknown* site) {
+        DbgLog(site ? "SetSite(site)" : "SetSite(null)");
         if (m_site) { m_site->Release(); m_site = nullptr; }
         m_site = site;
         if (m_site) m_site->AddRef();
         if (site) {
             IShellBrowser* sb = nullptr;
-            if (SUCCEEDED(site->QueryInterface(IID_IShellBrowser, (void**)&sb)) && sb) {
+            HRESULT hr = site->QueryInterface(IID_IShellBrowser, (void**)&sb);
+            if (SUCCEEDED(hr) && sb) {
                 HWND frame = nullptr;
                 sb->GetWindow(&frame);
                 sb->Release();
+                DbgLog("QI IShellBrowser OK -> HookFrame");
                 if (frame) HookFrame(frame);
+            } else {
+                DbgLog("QI IShellBrowser FAILED");
             }
         }
         return S_OK;
@@ -364,6 +399,7 @@ private:
 
 // ---------------- Exports ----------------
 STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv) {
+    DbgLog("DllGetClassObject");
     if (rclsid != CLSID_QTTabBarLite) return CLASS_E_CLASSNOTAVAILABLE;
     QTTabBarFactory* f = new QTTabBarFactory();
     HRESULT hr = f->QueryInterface(riid, ppv);
@@ -417,6 +453,7 @@ STDAPI DllUnregisterServer() {
 }
 
 BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID) {
-    if (reason == DLL_PROCESS_ATTACH) g_hInst = h;
+    if (reason == DLL_PROCESS_ATTACH) { g_hInst = h; DbgLog("DllMain ATTACH"); }
+    else if (reason == DLL_PROCESS_DETACH) DbgLog("DllMain DETACH");
     return TRUE;
 }

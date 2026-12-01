@@ -14,7 +14,7 @@
 ## 2. Identitas COM
 - CLSID: `{71544241-0001-0000-0000-000000000001}`
 - ThreadingModel: `Apartment`
-- Interface: `IShellExtInit`, `IObjectWithSite`
+- Interface: `IShellService` (wajib untuk `ShellServiceObjects`), `IObjectWithSite`
 - Refcount: `volatile LONG m_ref` per objek + `g_lockCount` global
   (diinkremen oleh ctor objek & factory, dekremen oleh dtor).
 
@@ -29,11 +29,11 @@ regsvr32 QTTabBarLite.dll
        └─ HKLM\...\Explorer\ShellServiceObjects\{..} = "QTTabBarLite"
 
 Explorer start
-  └─ CoCreateInstance(CLSID)
+  └─ CoCreateInstance(CLSID)          // via ShellServiceObjects
        ├─ DllGetClassObject → QTTabBarFactory
        ├─ CreateInstance → QTTabBarLite
-       └─ IObjectWithSite::SetSite(site)
-            ├─ site->QueryInterface(IID_IShellBrowser)
+       └─ QI(IID_IShellService) → IShellService::SetServices(provider)
+            ├─ provider->QueryService(SID_STopLevelBrowser, IID_IShellBrowser)
             ├─ IShellBrowser::GetWindow(&frame)
             └─ HookFrame(frame)
                  ├─ Strip_RegisterClass()
@@ -83,3 +83,9 @@ window terakhir menang (lihat known-issues KI-3).
 - Strip digambar sebagai overlay di y=0; konten Explorer tidak digeser.
 - Tab tidak terhubung ke navigasi shell (tidak ada model tab nyata).
 - Ctrl+TAB hanya saat strip punya fokus keyboard.
+
+## 8. Catatan pembangun (blockers)
+- Build C++ belum bisa dijalankan di mesin ini (tidak ada compiler MSVC/cl/cmakes). Perintah `cmake --build .` menunggu toolchain.
+- `regsvr32` harus dijalankan **sebagai Administrator** (menulis HKLM). Tanpa elevate, Registry Approved/ShellServiceObjects tidak dibuat dan Explorer tidak memuat ekstensi.
+- File konfigurasi `QTTabBarLiteConfig.xml` harus diletakkan di direktori yang sama dengan `QTTabBarLite.dll` saat runtime; saat build belum ada, gunakan file dari `configs/QTTabBarLiteConfig.xml` (250 byte) dan copy tersebut bersama DLL.
+- Pada sistem 64‑bit, pastikan build target `x64` (CMake `-A x64`), karena Explorer 64‑bit abaikan In‑proc server 32‑bit meski sudah terdaftar.
