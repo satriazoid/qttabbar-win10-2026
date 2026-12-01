@@ -42,6 +42,23 @@ Explorer start
                  └─ SetWindowSubclass(frame, FrameProc, 1, 0)
 ```
 
+### 3.1 Detail `IShellService::SetServices`
+
+`SetServices(IServiceProvider* pSP)` dipanggil Explorer sesudah objek dibuat. Alur:
+
+1. Validasi `pSP` tidak null (tanpa ini → `E_POINTER`).
+2. `pSP->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&sb)` → dapat `IShellBrowser`.
+3. `sb->GetWindow(&frame)` → dapat HWND window frame Explorer.
+4. Panggil `HookFrame(frame)` (gabung ke `Section 3`).
+5. Rilis `sb`.
+
+Alternatif (bila `SetServices` tidak dijalankan, misal mekanisme lain memanggil `SetSite`): `IObjectWithSite::SetSite(site)` juga melakukan query `IID_IShellBrowser` dari `site` lalu `HookFrame(frame)`.
+
+Kedua jalur aman; jika `QueryService` gagal, tidak terjadi crash (return `E_FAIL`, hook tidak aktif).
+
+Rel:- `SID_STopLevelBrowser` = `{4C96BE40-915C-11CF-8D91-00AA00C0F6F6}`.
+- `IShellBrowser` = `{000214E2-0000-0000-C000-000000000046}`.
+
 ## 4. UI / message flow
 - `StripProc` (child strip): `WM_PAINT` gambar tab, `WM_LBUTTONDOWN`
   pilih tab / tambah tab, `WM_MBUTTONDOWN` tutup tab, `WM_KEYDOWN`

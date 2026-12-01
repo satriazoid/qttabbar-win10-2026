@@ -5,7 +5,7 @@ Windows Registry Editor Version 5.00
 "AppID"="{71544241-0001-0000-0000-000000000001}"
 
 [HKEY_CLASSES_ROOT\CLSID\{71544241-0001-0000-0000-000000000001}\InprocServer32]
-@="PATH_TO_DLL\\QTTabBarLite.dll"
+@="C:\\System\\Code\\3-Satriazoid\\Apps\\Qtabbar\\qttabbar-lite\\bin\\QTTabBarLite.dll"
 "ThreadingModel"="Apartment"
 
 [HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved]

@@ -42,18 +42,26 @@ static bool GrabInt(const std::string& s, const char* tag, int* out) {
 static void Cfg_Load() {
     if (g_cfg.loaded) return;
     g_cfg.loaded = true;
-    wchar_t path[MAX_PATH]; GetModuleFileNameW(g_hInst, path, MAX_PATH);
-    PathRemoveFileSpecW(path);
-    PathAppendW(path, L"QTTabBarLiteConfig.xml");
+
+    wchar_t path[MAX_PATH];
+    if (!GetModuleFileNameW(g_hInst, path, MAX_PATH)) return;
+    if (!PathRemoveFileSpecW(path)) return;
+    if (!PathAppendW(path, L"QTTabBarLiteConfig.xml")) return;
+
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
+
     DWORD sz = GetFileSize(h, nullptr);
+    if (sz == INVALID_FILE_SIZE || sz > 65535) { CloseHandle(h); return; }
+
     std::string buf; buf.resize(sz);
     DWORD rd = 0;
-    ReadFile(h, buf.data(), sz, &rd, nullptr);
+    BOOL ok = ReadFile(h, buf.data(), sz, &rd, nullptr);
     CloseHandle(h);
+    if (!ok) return;
     buf.resize(rd);
+
     int v;
     if (GrabInt(buf, "TabWidth", &v) && v >= 40 && v <= 400) g_cfg.tabW = v;
     if (GrabInt(buf, "TabHeight", &v) && v >= 16 && v <= 80) g_cfg.tabH = v;
@@ -163,9 +171,14 @@ struct FrameCtx {
     HWND frame = nullptr;
     HWND strip = nullptr;
     int subId = 1;
+    FrameCtx* next = nullptr;
 };
 
 static HWND g_frame = nullptr;
+static FrameCtx* g_frameList = nullptr;
+
+static HHOOK g_keyboardHook = nullptr;
+static void UninstallKeyboardHook();
 
 static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     FrameCtx* fc = (FrameCtx*)GetPropW(hwnd, FRAME_PROP);
@@ -177,35 +190,78 @@ static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (fc->strip) DestroyWindow(fc->strip);
         RemovePropW(hwnd, FRAME_PROP);
         RemoveWindowSubclass(hwnd, FrameProc, fc->subId);
-        delete fc;
+        // unlink from list
+        FrameCtx** it = &g_frameList;
+        while (*it) {
+            if (*it == fc) { *it = fc->next; break; }
+            it = &(*it)->next;
+        }
         if (g_frame == hwnd) g_frame = nullptr;
+        delete fc;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 static void UnhookFrame() {
-    if (!g_frame) return;
-    FrameCtx* fc = (FrameCtx*)GetPropW(g_frame, FRAME_PROP);
-    if (fc) {
-        RemoveWindowSubclass(fc->frame, FrameProc, fc->subId);
-        RemovePropW(fc->frame, FRAME_PROP);
+    while (g_frameList) {
+        FrameCtx* fc = g_frameList;
+        if (fc->frame && IsWindow(fc->frame)) {
+            RemoveWindowSubclass(fc->frame, FrameProc, fc->subId);
+            RemovePropW(fc->frame, FRAME_PROP);
+        }
+        g_frameList = fc->next;
         delete fc;
     }
     g_frame = nullptr;
+    UninstallKeyboardHook();
+}
+
+// Thread-local keyboard hook (KI-2). Scoped to the Explorer UI thread that
+// loaded us, so Ctrl+TAB in other apps is untouched.
+static LRESULT CALLBACK KeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode >= 0 && wParam == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        FrameCtx* fc = g_frame ? (FrameCtx*)GetPropW(g_frame, FRAME_PROP) : nullptr;
+        if (fc && fc->strip) {
+            StripCtx* c = Strip_Get(fc->strip);
+            if (c && c->tabs.size() > 1) {
+                bool back = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                int n = (int)c->tabs.size();
+                c->active = back ? (c->active - 1 + n) % n : (c->active + 1) % n;
+                InvalidateRect(fc->strip, nullptr, TRUE);
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(g_keyboardHook, nCode, wParam, lParam);
+}
+
+static void InstallKeyboardHook() {
+    if (!g_keyboardHook)
+        g_keyboardHook = SetWindowsHookExW(WH_KEYBOARD, KeyboardProc, g_hInst,
+                                           GetCurrentThreadId());
+}
+
+static void UninstallKeyboardHook() {
+    if (g_keyboardHook) {
+        UnhookWindowsHookEx(g_keyboardHook);
+        g_keyboardHook = nullptr;
+    }
 }
 
 static void HookFrame(HWND frame) {
     if (!frame) return;
-    if (g_frame == frame) return;
-    if (g_frame) UnhookFrame();
+    if (GetPropW(frame, FRAME_PROP)) return; // already hooked
     Cfg_Load();
     Strip_RegisterClass();
     FrameCtx* fc = new FrameCtx();
     fc->frame = frame;
     fc->strip = Strip_Create(frame);
+    fc->next = g_frameList;
+    g_frameList = fc;
     SetPropW(frame, FRAME_PROP, fc);
     SetWindowSubclass(frame, FrameProc, fc->subId, 0);
     g_frame = frame;
+    InstallKeyboardHook();
 }
 
 // ---------- COM object ----------
