@@ -81,8 +81,13 @@ static void Cfg_Load() {
 static const wchar_t* STRIP_CLASS = L"QTTabBarLiteTabStrip";
 struct TabInfo {
     wchar_t title[64];
+    wchar_t path[260];   // target folder; empty = no navigation
 };
 enum { MAX_TABS = 32 };
+
+struct FrameCtx; // defined below; strip activates tabs through it
+static const wchar_t* FRAME_PROP = L"QTTabBarLiteFrameCtx";
+static void NavigateTab(FrameCtx* fc, const wchar_t* path);
 struct StripCtx {
     TabInfo tabs[MAX_TABS];
     int count = 0;
@@ -151,6 +156,21 @@ static void Strip_Paint(HWND hwnd, StripCtx* c) {
     EndPaint(hwnd, &ps);
 }
 
+static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
+    if (!fc || !path || path[0] == L'\0') return;
+    IShellBrowser* sb = nullptr;
+    if (SUCCEEDED(fc->frame->QueryInterface(IID_IShellBrowser, (void**)&sb)) && sb) {
+        // Create PIDL from path
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        HRESULT hr = SHParseDisplayName(path, nullptr, &pidl, 0, nullptr);
+        if (SUCCEEDED(hr) && pidl) {
+            sb->Navigate(pidl, SBTN_NOFLAGS, nullptr, nullptr, nullptr);
+            CoTaskMemFree(pidl);
+        }
+        sb->Release();
+    }
+}
+
 static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     StripCtx* c = Strip_Get(hwnd);
     switch (msg) {
@@ -178,13 +198,15 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         if (c->count == 0) c->active = 0;
                         else if (c->active >= c->count) c->active = c->count - 1;
                     } else {
-                        c->active = idx;
+                        ActivateTab(hwnd, c, idx);
                     }
                     InvalidateRect(hwnd, nullptr, TRUE);
                 }
             } else {
                 if (c->count < MAX_TABS) {
                     lstrcpynW(c->tabs[c->count].title, L"New Tab", 64);
+                    // new tab gets empty path = no navigation
+                    c->tabs[c->count].path[0] = L'\0';
                     c->count++;
                     c->active = c->count - 1;
                 }
@@ -243,6 +265,7 @@ static void Strip_RegisterClass() {
 static HWND Strip_Create(HWND parent) {
     StripCtx* c = new StripCtx();
     lstrcpynW(c->tabs[0].title, L"C:\\", 64);
+    lstrcpynW(c->tabs[0].path, L"C:\\", 260);  // default folder
     c->count = 1;
     int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(parent), 96);
     HWND h = CreateWindowExW(0, STRIP_CLASS, L"", WS_CHILD | WS_VISIBLE,
