@@ -45,7 +45,7 @@ The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceO
 ## Known issues (v1)
 - Tabs are cosmetic; not wired to shell navigation yet.
 - Ctrl+TAB handled by a thread-local `WH_KEYBOARD` hook scoped to the Explorer UI thread.
-- Static MinGW link raises size to ~1.2 MB (MSVC ~550 KB); size trimming is future work.
+- Static MinGW link with -Os produces ~767 KB; STL replaced with C-style arrays. MSVC ~550 KB. Sub-100 KB needs full MSVC build.
 - Shell-service `IShellService` is declared locally (MinGW's `shdeprecated.h` ships a different `IShellService`).
 
 See `docs/prd.md` & `docs/architecture.md` for full design.

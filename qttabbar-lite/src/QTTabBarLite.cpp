@@ -6,8 +6,6 @@
 #include <shlwapi.h>
 #include <commctrl.h>
 #include <strsafe.h>
-#include <string>
-#include <vector>
 #include <cstdlib>
 #include <cerrno>
 
@@ -38,14 +36,14 @@ struct Cfg {
 };
 static Cfg g_cfg;
 
-static bool GrabInt(const std::string& s, const char* tag, int* out) {
-    std::string open = std::string("<") + tag + ">";
-    size_t a = s.find(open); if (a == std::string::npos) return false;
-    a += open.size();
-    size_t b = s.find('<', a); if (b == std::string::npos) b = s.size();
-    errno = 0;
-    long n = strtol(s.substr(a, b - a).c_str(), nullptr, 10);
-    if (errno) return false;
+static bool GrabInt(const char* s, const char* tag, int* out) {
+    const char* open = strstr(s, tag);
+    if (!open) return false;
+    const char* a = open + strlen(tag);
+    char* end = nullptr;
+    long n = strtol(a, &end, 10);
+    if (end == a) return false;
+    if (n < -1000000 || n > 1000000) return false;
     *out = (int)n; return true;
 }
 
@@ -63,51 +61,89 @@ static void Cfg_Load() {
     if (h == INVALID_HANDLE_VALUE) return;
 
     DWORD sz = GetFileSize(h, nullptr);
-    if (sz == INVALID_FILE_SIZE || sz > 65535) { CloseHandle(h); return; }
+    if (sz == INVALID_FILE_SIZE || sz > 32768) { CloseHandle(h); return; }
 
-    std::string buf; buf.resize(sz);
+    char buf[32769];
     DWORD rd = 0;
-    BOOL ok = ReadFile(h, buf.data(), sz, &rd, nullptr);
+    BOOL ok = ReadFile(h, buf, sz, &rd, nullptr);
     CloseHandle(h);
-    if (!ok) return;
-    buf.resize(rd);
+    if (!ok || rd == 0) return;
+    buf[rd] = 0;
 
     int v;
-    if (GrabInt(buf, "TabWidth", &v) && v >= 40 && v <= 400) g_cfg.tabW = v;
-    if (GrabInt(buf, "TabHeight", &v) && v >= 16 && v <= 80) g_cfg.tabH = v;
-    if (GrabInt(buf, "ColorActive", &v))   g_cfg.colorActive = (COLORREF)v;
-    if (GrabInt(buf, "ColorInactive", &v)) g_cfg.colorInactive = (COLORREF)v;
+    if (GrabInt(buf, "<TabWidth>", &v) && v >= 40 && v <= 400) g_cfg.tabW = v;
+    if (GrabInt(buf, "<TabHeight>", &v) && v >= 16 && v <= 80) g_cfg.tabH = v;
+    if (GrabInt(buf, "<ColorActive>", &v))   g_cfg.colorActive = (COLORREF)v;
+    if (GrabInt(buf, "<ColorInactive>", &v)) g_cfg.colorInactive = (COLORREF)v;
 }
 
 // ---------- strip ----------
 static const wchar_t* STRIP_CLASS = L"QTTabBarLiteTabStrip";
-struct TabInfo { std::wstring title; };
+struct TabInfo {
+    wchar_t title[64];
+};
+enum { MAX_TABS = 32 };
 struct StripCtx {
-    std::vector<TabInfo> tabs;
+    TabInfo tabs[MAX_TABS];
+    int count = 0;
     int active = 0;
+    int hover = -1;      // tab under mouse, -1 = none
+    int hoverClose = -1; // tab whose close button is hovered
 };
 
 static StripCtx* Strip_Get(HWND h) { return (StripCtx*)GetWindowLongPtrW(h, GWLP_USERDATA); }
+
+static UINT Strip_Dpi(HWND hwnd) {
+    UINT dpi = 96;
+    HMODULE hmod = GetModuleHandleW(L"user32.dll");
+    if (hmod) {
+        auto GetDpiForWindow = (UINT (WINAPI*)(HWND))GetProcAddress(hmod, "GetDpiForWindow");
+        if (GetDpiForWindow) dpi = GetDpiForWindow(hwnd);
+    }
+    return dpi ? dpi : 96;
+}
 
 static void Strip_Paint(HWND hwnd, StripCtx* c) {
     PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
     RECT rc; GetClientRect(hwnd, &rc);
     HBRUSH bg = CreateSolidBrush(RGB(0xFA,0xFA,0xFA));
     FillRect(hdc, &rc, bg); DeleteObject(bg);
+    int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(hwnd), 96);
     int x = 4;
-    for (int i = 0; i < (int)c->tabs.size(); ++i) {
-        RECT r = {x, 0, x + g_cfg.tabW, g_cfg.tabH};
-        HBRUSH b = CreateSolidBrush(i == c->active ? g_cfg.colorActive : g_cfg.colorInactive);
+    for (int i = 0; i < c->count; ++i) {
+        bool active = (i == c->active);
+        bool hover = (i == c->hover);
+        RECT r = {x, 0, x + g_cfg.tabW, tabH};
+        COLORREF fill = active ? g_cfg.colorActive : g_cfg.colorInactive;
+        if (hover && !active) fill = RGB(0xEB,0xEB,0xEB);
+        HBRUSH b = CreateSolidBrush(fill);
         FillRect(hdc, &r, b); DeleteObject(b);
-        HPEN p = CreatePen(PS_SOLID, 1, RGB(0xC8,0xC8,0xC8));
+        // top accent line on active tab
+        HPEN p = CreatePen(PS_SOLID, 2, active ? RGB(0x00,0x78,0xD7) : RGB(0xC8,0xC8,0xC8));
         HPEN op = (HPEN)SelectObject(hdc, p);
+        MoveToEx(hdc, r.left, r.top + 1, nullptr);
+        LineTo(hdc, r.right, r.top + 1);
+        SelectObject(hdc, op); DeleteObject(p);
+        // bottom separator
+        HPEN p2 = CreatePen(PS_SOLID, 1, RGB(0xC8,0xC8,0xC8));
+        op = (HPEN)SelectObject(hdc, p2);
         MoveToEx(hdc, r.left, r.bottom - 1, nullptr);
         LineTo(hdc, r.right, r.bottom - 1);
-        SelectObject(hdc, op); DeleteObject(p);
+        SelectObject(hdc, op); DeleteObject(p2);
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(0x20,0x20,0x20));
-        TextOutW(hdc, r.left + 8, r.top + (g_cfg.tabH - 16) / 2,
-                 c->tabs[i].title.c_str(), (int)c->tabs[i].title.size());
+        TextOutW(hdc, r.left + 8, r.top + (tabH - 16) / 2,
+                 c->tabs[i].title, (int)wcslen(c->tabs[i].title));
+        // close button
+        int cx = r.right - 16;
+        int cy = r.top + (tabH - 12) / 2;
+        HPEN pc = CreatePen(PS_SOLID, 1, (i == c->hoverClose) ? RGB(0xB0,0x00,0x00) : RGB(0x80,0x80,0x80));
+        op = (HPEN)SelectObject(hdc, pc);
+        MoveToEx(hdc, cx + 3, cy + 3, nullptr);
+        LineTo(hdc, cx + 9, cy + 9);
+        MoveToEx(hdc, cx + 9, cy + 3, nullptr);
+        LineTo(hdc, cx + 3, cy + 9);
+        SelectObject(hdc, op); DeleteObject(pc);
         x += g_cfg.tabW;
     }
     SetBkMode(hdc, TRANSPARENT); SetTextColor(hdc, RGB(0x20,0x20,0x20));
@@ -122,33 +158,71 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
     case WM_KEYDOWN:
         if (!c) break;
-        if ((GetKeyState(VK_CONTROL) & 0x8000) && wp == VK_TAB && c->tabs.size() > 1) {
-            c->active = (c->active + 1) % (int)c->tabs.size();
+        if ((GetKeyState(VK_CONTROL) & 0x8000) && wp == VK_TAB && c->count > 1) {
+            c->active = (c->active + 1) % c->count;
             InvalidateRect(hwnd, nullptr, TRUE);
         }
         return 0;
     case WM_LBUTTONDOWN:
         if (!c) break; {
             int x = GET_X_LPARAM(lp);
-            if (x < 4 + (int)c->tabs.size() * g_cfg.tabW) {
+            if (x < 4 + c->count * g_cfg.tabW) {
                 int idx = (x - 4) / g_cfg.tabW;
-                if (idx >= 0 && idx < (int)c->tabs.size()) {
-                    c->active = idx; InvalidateRect(hwnd, nullptr, TRUE);
+                if (idx >= 0 && idx < c->count) {
+                    // close button hit?
+                    if (x >= (4 + idx * g_cfg.tabW) + g_cfg.tabW - 16 &&
+                        x < (4 + idx * g_cfg.tabW) + g_cfg.tabW - 6) {
+                        for (int i = idx; i < c->count - 1; ++i)
+                            c->tabs[i] = c->tabs[i + 1];
+                        c->count--;
+                        if (c->count == 0) c->active = 0;
+                        else if (c->active >= c->count) c->active = c->count - 1;
+                    } else {
+                        c->active = idx;
+                    }
+                    InvalidateRect(hwnd, nullptr, TRUE);
                 }
             } else {
-                c->tabs.push_back({L"New Tab"});
-                c->active = (int)c->tabs.size() - 1;
+                if (c->count < MAX_TABS) {
+                    lstrcpynW(c->tabs[c->count].title, L"New Tab", 64);
+                    c->count++;
+                    c->active = c->count - 1;
+                }
                 InvalidateRect(hwnd, nullptr, TRUE);
             }
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        if (!c) break; {
+            int x = GET_X_LPARAM(lp);
+            int idx = (x - 4) / g_cfg.tabW;
+            if (x < 4 || idx >= c->count) idx = -1;
+            int newClose = (idx >= 0 && x >= (4 + idx * g_cfg.tabW) + g_cfg.tabW - 16) ? idx : -1;
+            if (idx != c->hover || newClose != c->hoverClose) {
+                c->hover = idx;
+                c->hoverClose = newClose;
+                InvalidateRect(hwnd, nullptr, TRUE);
+            }
+            TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+        }
+        return 0;
+    case WM_MOUSELEAVE:
+        if (!c) break;
+        if (c->hover != -1 || c->hoverClose != -1) {
+            c->hover = -1; c->hoverClose = -1;
+            InvalidateRect(hwnd, nullptr, TRUE);
         }
         return 0;
     case WM_MBUTTONDOWN:
         if (!c) break; {
             int idx = (GET_X_LPARAM(lp) - 4) / g_cfg.tabW;
-            if (idx >= 0 && idx < (int)c->tabs.size()) {
-                c->tabs.erase(c->tabs.begin() + idx);
-                if (c->tabs.empty()) c->active = 0;
-                else if (c->active >= (int)c->tabs.size()) c->active = (int)c->tabs.size() - 1;
+            if (idx >= 0 && idx < c->count) {
+                for (int i = idx; i < c->count - 1; ++i)
+                    c->tabs[i] = c->tabs[i + 1];
+                c->count--;
+                if (c->count == 0) c->active = 0;
+                else if (c->active >= c->count) c->active = c->count - 1;
                 InvalidateRect(hwnd, nullptr, TRUE);
             }
         }
@@ -168,9 +242,11 @@ static void Strip_RegisterClass() {
 
 static HWND Strip_Create(HWND parent) {
     StripCtx* c = new StripCtx();
-    c->tabs.push_back({L"C:\\"});
+    lstrcpynW(c->tabs[0].title, L"C:\\", 64);
+    c->count = 1;
+    int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(parent), 96);
     HWND h = CreateWindowExW(0, STRIP_CLASS, L"", WS_CHILD | WS_VISIBLE,
-                             0, 0, 400, g_cfg.tabH, parent, nullptr, g_hInst, nullptr);
+                             0, 0, 400, tabH, parent, nullptr, g_hInst, nullptr);
     if (h) SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)c);
     return h;
 }
@@ -196,7 +272,8 @@ static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
     if (msg == WM_SIZE && fc->strip) {
         RECT rc; GetClientRect(hwnd, &rc);
-        MoveWindow(fc->strip, 0, 0, rc.right, g_cfg.tabH, TRUE);
+        int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(hwnd), 96);
+        MoveWindow(fc->strip, 0, 0, rc.right, tabH, TRUE);
     } else if (msg == WM_NCDESTROY) {
         if (fc->strip) DestroyWindow(fc->strip);
         RemovePropW(hwnd, FRAME_PROP);
@@ -234,9 +311,9 @@ static LRESULT CALLBACK KeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
         FrameCtx* fc = g_frame ? (FrameCtx*)GetPropW(g_frame, FRAME_PROP) : nullptr;
         if (fc && fc->strip) {
             StripCtx* c = Strip_Get(fc->strip);
-            if (c && c->tabs.size() > 1) {
+            if (c && c->count > 1) {
                 bool back = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-                int n = (int)c->tabs.size();
+                int n = c->count;
                 c->active = back ? (c->active - 1 + n) % n : (c->active + 1) % n;
                 InvalidateRect(fc->strip, nullptr, TRUE);
                 return 1;
@@ -427,6 +504,16 @@ STDAPI DllUnregisterServer() {
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, p);
     StringCchPrintfW(p, 256, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects\\%s", clsid);
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, p);
+
+    // Per-user (no-admin) registration locations.
+    StringCchPrintfW(p, 256, L"Software\\Classes\\CLSID\\%s", clsid);
+    RegDeleteTreeW(HKEY_CURRENT_USER, p);
+    StringCchPrintfW(p, 256, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Browser Helper Objects\\%s", clsid);
+    RegDeleteTreeW(HKEY_CURRENT_USER, p);
+    StringCchPrintfW(p, 256, L"Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved\\%s", clsid);
+    RegDeleteTreeW(HKEY_CURRENT_USER, p);
+    StringCchPrintfW(p, 256, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects\\%s", clsid);
+    RegDeleteTreeW(HKEY_CURRENT_USER, p);
     return S_OK;
 }
 
