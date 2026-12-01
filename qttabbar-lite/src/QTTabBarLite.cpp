@@ -284,11 +284,15 @@ static HWND Strip_Create(HWND parent) {
 }
 
 // ---------- frame subclass ----------
+struct ChildBase { HWND h; RECT r; };
 struct FrameCtx {
     HWND frame = nullptr;
     HWND strip = nullptr;
     IShellBrowser* browser = nullptr;
     int subId = 1;
+    ChildBase base[24];
+    int nbase = 0;
+    HWND shellView = nullptr;   // panah file (Shell Tab) untuk geser bawah strip
     FrameCtx* next = nullptr;
 };
 
@@ -307,14 +311,59 @@ static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
 static HHOOK g_keyboardHook = nullptr;
 static void UninstallKeyboardHook();
 
+// Push Explorer's own children down by tabH so the strip gets its own row.
+// Baseline rects captured once; each WM_SIZE restores baseline then offsets,
+// so repeated resizes don't accumulate drift.
+static void ReflowChildren(FrameCtx* fc, int tabH) {
+    HWND frame = fc->frame;
+    if (fc->nbase == 0) {
+        HWND ch = GetWindow(frame, GW_CHILD);
+        while (ch && fc->nbase < 24) {
+            if (ch != fc->strip) {
+                RECT r; GetWindowRect(ch, &r);
+                fc->base[fc->nbase].h = ch;
+                fc->base[fc->nbase].r = r;
+                fc->nbase++;
+            }
+            ch = GetWindow(ch, GW_HWNDNEXT);
+        }
+    }
+    int big = -1; LONG bigArea = 0;
+    for (int i = 0; i < fc->nbase; ++i) {
+        RECT r = fc->base[i].r;
+        LONG a = (LONG)(r.right - r.left) * (r.bottom - r.top);
+        if (a > bigArea) { bigArea = a; big = i; }
+    }
+    POINT tl = {0, 0}; ClientToScreen(frame, &tl);
+    for (int i = 0; i < fc->nbase; ++i) {
+        RECT r = fc->base[i].r;
+        int x = r.left - tl.x, y = r.top - tl.y;
+        int w = r.right - r.left, h = r.bottom - r.top;
+        y += tabH;
+        if (i == big) h -= tabH;  // shrink main file list, keep its bottom
+        if (h < 0) h = 0;
+        MoveWindow(fc->base[i].h, x, y, w, h, TRUE);
+    }
+}
+
 static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                   UINT_PTR /*idSubclass*/, DWORD_PTR /*refData*/) {
     FrameCtx* fc = (FrameCtx*)GetPropW(hwnd, FRAME_PROP);
     if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
     if (msg == WM_SIZE && fc->strip) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);  // Explorer lays out first
         RECT rc; GetClientRect(hwnd, &rc);
         int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(hwnd), 96);
+        // 1) Pindahkan strip ke baris paling atas (y=0)
         MoveWindow(fc->strip, 0, 0, rc.right, tabH, TRUE);
+        BringWindowToTop(fc->strip);
+        // 2) Geser panah file (ShellTabWindowClass) kebawah sebesar tabH
+        if (fc->shellView && IsWindow(fc->shellView)) {
+            RECT sr; GetWindowRect(fc->shellView, &sr);
+            POINT tl = {sr.left, sr.top}; ClientToScreen(fc->frame, &tl); ScreenToClient(fc->frame, &tl);
+            MoveWindow(fc->shellView, tl.x, tl.y + tabH, sr.right - sr.left, sr.bottom - sr.top, TRUE);
+        }
+        return r;
     } else if (msg == WM_NCDESTROY) {
         if (fc->strip) DestroyWindow(fc->strip);
         if (fc->browser) { fc->browser->Release(); fc->browser = nullptr; }
@@ -379,8 +428,10 @@ static void UninstallKeyboardHook() {
     }
 }
 
-static void HookFrame(HWND frame, IShellBrowser* browser) {
-    if (!frame) return;
+static void HookFrame(HWND browserWin, IShellBrowser* browser) {
+    if (!browserWin) return;
+    HWND frame = GetAncestor(browserWin, GA_ROOT);
+    if (!frame) frame = browserWin;
     FrameCtx* existing = (FrameCtx*)GetPropW(frame, FRAME_PROP);
     if (existing) { // already hooked; just attach browser if missing
         if (browser && !existing->browser) { existing->browser = browser; browser->AddRef(); }
@@ -392,6 +443,10 @@ static void HookFrame(HWND frame, IShellBrowser* browser) {
     fc->frame = frame;
     fc->strip = Strip_Create(frame);
     if (browser) { fc->browser = browser; browser->AddRef(); }
+    // Capture the inner file-list window so we can push it down later
+    if (fc->browser) {
+        fc->browser->GetWindow(&fc->shellView);
+    }
     fc->next = g_frameList;
     g_frameList = fc;
     SetPropW(frame, FRAME_PROP, fc);
