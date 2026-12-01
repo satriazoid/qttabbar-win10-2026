@@ -43,7 +43,9 @@ The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceO
 | 6 | Event Viewer tanpa error | |
 
 ## Known issues (v1)
-- Tabs are cosmetic; not wired to shell navigation yet.
+- Tab click / Ctrl+TAB navigate the Explorer pane via `IShellBrowser::BrowseObject`.
+- `+` opens a folder picker; new tab navigates to the chosen folder.
+- Tabs are per-window; no cross-window sync, no drag-reorder, no history.
 - Ctrl+TAB handled by a thread-local `WH_KEYBOARD` hook scoped to the Explorer UI thread.
 - Static MinGW link with -Os produces ~767 KB; STL replaced with C-style arrays. MSVC ~550 KB. Sub-100 KB needs full MSVC build.
 - Shell-service `IShellService` is declared locally (MinGW's `shdeprecated.h` ships a different `IShellService`).

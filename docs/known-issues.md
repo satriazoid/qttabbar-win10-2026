@@ -1,8 +1,9 @@
 # Known Issues — v1
 
-## KI-1 Tab kosmetik
-Tab **tidak** terhubung ke navigasi shell. Klik tab tidak mengubah isi pane
-Explorer. Isi tab = placeholder ("C:\\", "New Tab"). Bukan tab nyata.
+## KI-1 Tab navigasi shell (selesai)
+Klik tab / Ctrl+TAB pindah folder via `IShellBrowser::BrowseObject`.
+`+` buka folder picker; tab baru navigasi ke folder terpilih.
+Belum ada: sync lintas-window, drag-reorder, history per-tab.
 
 ## KI-2 Ctrl+TAB butuh fokus strip
 `WM_KEYDOWN` VK_TAB+VK_CONTROL hanya diterima saat strip punya fokus keyboard.

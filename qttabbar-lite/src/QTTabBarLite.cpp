@@ -156,19 +156,26 @@ static void Strip_Paint(HWND hwnd, StripCtx* c) {
     EndPaint(hwnd, &ps);
 }
 
-static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
-    if (!fc || !path || path[0] == L'\0') return;
-    IShellBrowser* sb = nullptr;
-    if (SUCCEEDED(fc->frame->QueryInterface(IID_IShellBrowser, (void**)&sb)) && sb) {
-        // Create PIDL from path
-        PIDLIST_ABSOLUTE pidl = nullptr;
-        HRESULT hr = SHParseDisplayName(path, nullptr, &pidl, 0, nullptr);
-        if (SUCCEEDED(hr) && pidl) {
-            sb->Navigate(pidl, SBTN_NOFLAGS, nullptr, nullptr, nullptr);
-            CoTaskMemFree(pidl);
-        }
-        sb->Release();
-    }
+static void ActivateTab(HWND strip, StripCtx* c, int idx) {
+    if (!c || idx < 0 || idx >= c->count) return;
+    c->active = idx;
+    HWND frame = GetParent(strip);
+    FrameCtx* fc = frame ? (FrameCtx*)GetPropW(frame, FRAME_PROP) : nullptr;
+    if (fc) NavigateTab(fc, c->tabs[idx].path);
+    InvalidateRect(strip, nullptr, TRUE);
+}
+
+static bool PickFolder(HWND owner, wchar_t* out, int cch) {
+    BROWSEINFOW bi = {0};
+    bi.hwndOwner = owner;
+    bi.lpszTitle = L"Pilih folder untuk tab baru";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return false;
+    bool ok = SHGetPathFromIDListW(pidl, out) != FALSE;
+    CoTaskMemFree(pidl);
+    if (ok) out[cch - 1] = 0;
+    return ok;
 }
 
 static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -179,8 +186,7 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
         if (!c) break;
         if ((GetKeyState(VK_CONTROL) & 0x8000) && wp == VK_TAB && c->count > 1) {
-            c->active = (c->active + 1) % c->count;
-            InvalidateRect(hwnd, nullptr, TRUE);
+            ActivateTab(hwnd, c, (c->active + 1) % c->count);
         }
         return 0;
     case WM_LBUTTONDOWN:
@@ -204,11 +210,14 @@ static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             } else {
                 if (c->count < MAX_TABS) {
-                    lstrcpynW(c->tabs[c->count].title, L"New Tab", 64);
-                    // new tab gets empty path = no navigation
-                    c->tabs[c->count].path[0] = L'\0';
-                    c->count++;
-                    c->active = c->count - 1;
+                    wchar_t folder[260];
+                    if (PickFolder(hwnd, folder, 260)) {
+                        lstrcpynW(c->tabs[c->count].path, folder, 260);
+                        const wchar_t* name = PathFindFileNameW(folder);
+                        lstrcpynW(c->tabs[c->count].title, (name && *name) ? name : folder, 64);
+                        c->count++;
+                        ActivateTab(hwnd, c, c->count - 1);
+                    }
                 }
                 InvalidateRect(hwnd, nullptr, TRUE);
             }
@@ -275,16 +284,25 @@ static HWND Strip_Create(HWND parent) {
 }
 
 // ---------- frame subclass ----------
-static const wchar_t* FRAME_PROP = L"QTTabBarLiteFrameCtx";
 struct FrameCtx {
     HWND frame = nullptr;
     HWND strip = nullptr;
+    IShellBrowser* browser = nullptr;
     int subId = 1;
     FrameCtx* next = nullptr;
 };
 
 static HWND g_frame = nullptr;
 static FrameCtx* g_frameList = nullptr;
+
+static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
+    if (!fc || !fc->browser || !path || path[0] == L'\0') return;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(SHParseDisplayName(path, nullptr, &pidl, 0, nullptr)) && pidl) {
+        fc->browser->BrowseObject(pidl, SBSP_ABSOLUTE);
+        CoTaskMemFree(pidl);
+    }
+}
 
 static HHOOK g_keyboardHook = nullptr;
 static void UninstallKeyboardHook();
@@ -299,6 +317,7 @@ static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         MoveWindow(fc->strip, 0, 0, rc.right, tabH, TRUE);
     } else if (msg == WM_NCDESTROY) {
         if (fc->strip) DestroyWindow(fc->strip);
+        if (fc->browser) { fc->browser->Release(); fc->browser = nullptr; }
         RemovePropW(hwnd, FRAME_PROP);
         RemoveWindowSubclass(hwnd, FrameProc, fc->subId);
         // unlink from list
@@ -321,6 +340,7 @@ static void UnhookFrame() {
             RemovePropW(fc->frame, FRAME_PROP);
         }
         g_frameList = fc->next;
+        if (fc->browser) fc->browser->Release();
         delete fc;
     }
     g_frame = nullptr;
@@ -337,8 +357,8 @@ static LRESULT CALLBACK KeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             if (c && c->count > 1) {
                 bool back = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                 int n = c->count;
-                c->active = back ? (c->active - 1 + n) % n : (c->active + 1) % n;
-                InvalidateRect(fc->strip, nullptr, TRUE);
+                int idx = back ? (c->active - 1 + n) % n : (c->active + 1) % n;
+                ActivateTab(fc->strip, c, idx);
                 return 1;
             }
         }
@@ -359,14 +379,19 @@ static void UninstallKeyboardHook() {
     }
 }
 
-static void HookFrame(HWND frame) {
+static void HookFrame(HWND frame, IShellBrowser* browser) {
     if (!frame) return;
-    if (GetPropW(frame, FRAME_PROP)) return; // already hooked
+    FrameCtx* existing = (FrameCtx*)GetPropW(frame, FRAME_PROP);
+    if (existing) { // already hooked; just attach browser if missing
+        if (browser && !existing->browser) { existing->browser = browser; browser->AddRef(); }
+        return;
+    }
     Cfg_Load();
     Strip_RegisterClass();
     FrameCtx* fc = new FrameCtx();
     fc->frame = frame;
     fc->strip = Strip_Create(frame);
+    if (browser) { fc->browser = browser; browser->AddRef(); }
     fc->next = g_frameList;
     g_frameList = fc;
     SetPropW(frame, FRAME_PROP, fc);
@@ -404,8 +429,8 @@ public:
         if (SUCCEEDED(pSP->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&sb)) && sb) {
             HWND frame = nullptr;
             sb->GetWindow(&frame);
+            HookFrame(frame, sb);
             sb->Release();
-            HookFrame(frame);
         }
         return S_OK;
     }
@@ -418,8 +443,8 @@ public:
             if (SUCCEEDED(site->QueryInterface(IID_IShellBrowser, (void**)&sb)) && sb) {
                 HWND frame = nullptr;
                 sb->GetWindow(&frame);
+                HookFrame(frame, sb);
                 sb->Release();
-                HookFrame(frame);
             } else {
                 // Some hosts hand us a service provider instead of a browser.
                 IServiceProvider* sp = nullptr;
@@ -427,8 +452,8 @@ public:
                     if (SUCCEEDED(sp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&sb)) && sb) {
                         HWND frame = nullptr;
                         sb->GetWindow(&frame);
+                        HookFrame(frame, sb);
                         sb->Release();
-                        HookFrame(frame);
                     }
                     sp->Release();
                 }
