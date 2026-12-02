@@ -47,7 +47,7 @@ The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceO
 - `+` opens a folder picker; new tab navigates to the chosen folder.
 - Tabs are per-window; no cross-window sync, no drag-reorder, no history.
 - Ctrl+TAB handled by a thread-local `WH_KEYBOARD` hook scoped to the Explorer UI thread.
-- Static MinGW link with -Os produces ~767 KB; STL replaced with C-style arrays. MSVC ~550 KB. Sub-100 KB needs full MSVC build.
+- Static MinGW link with -Os produces ~773 KB. Size not a constraint; layout follows Explorer's own scheme (strip below the search/address row, DirectUI intact).
 - Shell-service `IShellService` is declared locally (MinGW's `shdeprecated.h` ships a different `IShellService`).
 
 See `docs/prd.md` & `docs/architecture.md` for full design.
