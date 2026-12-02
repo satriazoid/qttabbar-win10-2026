@@ -19,12 +19,22 @@ multi-instance.
 
 ## KI-4 Overlay, bukan reflow (selesai)
 Strip di baris sendiri di bawah address bar; inner pane digeser turun &
- dipendekkan. Baseline client rect ditangkap sekali → tak ada drift. Tak menutupi
-toolbar/address/folder view.
+dipendekkan. Layout di-anchor ke ReBar (address band) tiap `WM_SIZE` → idempoten,
+tak ada drift. Tak menutupi toolbar/address/folder view.
 
 ## KI-5 DPI (selesai)
 Tinggi tab di-scale via `MulDiv(tabH, dpi, 96)` (`GetDpiForWindow`/`Strip_Dpi`).
 Pada skala >100% ukuran tab menyesuaikan.
+
+## KI-9 Warna strip (selesai)
+Strip baca tema dari registry (`AppsUseLightTheme`), bukan sampling pixel (yang
+gagal saat window off-screen). Latar & teks/tab adaptif terang/gelap, tak
+merusak skema Explorer.
+
+## KI-10 New tab dari klik kanan (selesai)
+Context-menu shell handler (CLSID `{...0002}`) di `Directory`, `Folder`,
+`Directory\Background` shellex. Klik kanan folder → "Open in new tab" buka tab
+baru di frame aktif via `OpenInNewTab`.
 
 ## KI-6 Instalasi butuh admin
 `DllRegisterServer` menulis HKLM (Approved + ShellServiceObjects). Butuh elevasi.

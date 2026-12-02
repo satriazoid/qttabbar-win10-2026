@@ -45,9 +45,13 @@ The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceO
 ## Known issues (v1)
 - Tab click / Ctrl+TAB navigate the Explorer pane via `IShellBrowser::BrowseObject`.
 - `+` opens a folder picker; new tab navigates to the chosen folder.
+- Right-click any folder -> "Open in new tab" (context-menu shell handler,
+  CLSID `{...0002}`). Also on folder background.
+- Strip background matches Explorer's theme (reads `AppsUseLightTheme`); tabs
+  use adaptive colors so nothing clashes with Explorer's own scheme.
 - Tabs are per-window; no cross-window sync, no drag-reorder, no history.
 - Ctrl+TAB handled by a thread-local `WH_KEYBOARD` hook scoped to the Explorer UI thread.
-- Static MinGW link with -Os produces ~773 KB. Size not a constraint; layout follows Explorer's own scheme (strip below the search/address row, DirectUI intact).
+- Static MinGW link with -Os produces ~785 KB. Size not a constraint; layout follows Explorer's own scheme (strip below the search/address row, DirectUI intact).
 - Shell-service `IShellService` is declared locally (MinGW's `shdeprecated.h` ships a different `IShellService`).
 
 See `docs/prd.md` & `docs/architecture.md` for full design.

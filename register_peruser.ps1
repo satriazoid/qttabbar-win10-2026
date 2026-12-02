@@ -32,4 +32,25 @@ Write-Host ('InprocServer32     : ' + (Get-Item "$base\InprocServer32").GetValue
 Write-Host ('ThreadingModel     : ' + (Get-Item "$base\InprocServer32").GetValue('ThreadingModel'))
 Write-Host ('BHO key present    : ' + (Test-Path $bho))
 Write-Host ('Approved present   : ' + (Test-Path $ap))
-Write-Host ('HKCR resolves CLSID: ' + (Test-Path "Registry::HKEY_CLASSES_ROOT\CLSID\$clsid\InprocServer32"))
+
+# --- Context-menu handler: right-click folder -> "Open in new tab" (per-user) ---
+$mclsid = '{71544241-0002-0000-0000-000000000002}'
+$mbase = "HKCU:\Software\Classes\CLSID\$mclsid"
+New-Item -Path $mbase -Force | Out-Null
+Set-ItemProperty -Path $mbase -Name '(default)' -Value 'QTTabBarLite New Tab'
+New-Item -Path "$mbase\InprocServer32" -Force | Out-Null
+Set-ItemProperty -Path "$mbase\InprocServer32" -Name '(default)' -Value $dll
+Set-ItemProperty -Path "$mbase\InprocServer32" -Name 'ThreadingModel' -Value 'Apartment'
+
+$cmTargets = @(
+    'HKCU:\Software\Classes\Directory\shellex\ContextMenuHandlers\QTTabBarLite',
+    'HKCU:\Software\Classes\Folder\shellex\ContextMenuHandlers\QTTabBarLite',
+    'HKCU:\Software\Classes\Directory\Background\shellex\ContextMenuHandlers\QTTabBarLite'
+)
+foreach ($t in $cmTargets) {
+    New-Item -Path $t -Force | Out-Null
+    Set-ItemProperty -Path $t -Name '(default)' -Value $mclsid
+}
+
+Write-Host ('Menu CLSID present : ' + (Test-Path "Registry::HKEY_CLASSES_ROOT\CLSID\$mclsid\InprocServer32"))
+Write-Host ('Menu handler (Dir) : ' + (Test-Path 'Registry::HKEY_CLASSES_ROOT\Directory\shellex\ContextMenuHandlers\QTTabBarLite'))

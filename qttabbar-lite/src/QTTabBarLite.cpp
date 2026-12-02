@@ -13,6 +13,10 @@
 static const CLSID CLSID_QTTabBarLite =
     {0x71544241,0x0001,0x0000,{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01}};
 
+// Context-menu handler CLSID {71544241-0002-0000-0000-000000000002}
+static const CLSID CLSID_QTTabMenu =
+    {0x71544241,0x0002,0x0000,{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x02}};
+
 // Shell service interface used by ShellServiceObjects.
 // MinGW's shdeprecated.h declares a different IShellService (SetOwner),
 // so declare the real one locally with the documented IID.
@@ -35,6 +39,21 @@ struct Cfg {
     bool loaded = false;
 };
 static Cfg g_cfg;
+
+// Strip background follows Explorer's chrome color (sampled at runtime).
+static COLORREF g_chromeBg = RGB(0xFA,0xFA,0xFA);
+
+static COLORREF Shift(COLORREF c, int d) {
+    int r = GetRValue(c) + d, g = GetGValue(c) + d, b = GetBValue(c) + d;
+    if (r < 0) r = 0; if (r > 255) r = 255;
+    if (g < 0) g = 0; if (g > 255) g = 255;
+    if (b < 0) b = 0; if (b > 255) b = 255;
+    return RGB(r, g, b);
+}
+
+static bool DarkBg(COLORREF c) {
+    return (GetRValue(c) * 30 + GetGValue(c) * 59 + GetBValue(c) * 11) < 128 * 256;
+}
 
 static bool GrabInt(const char* s, const char* tag, int* out) {
     const char* open = strstr(s, tag);
@@ -111,7 +130,10 @@ static UINT Strip_Dpi(HWND hwnd) {
 static void Strip_Paint(HWND hwnd, StripCtx* c) {
     PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
     RECT rc; GetClientRect(hwnd, &rc);
-    HBRUSH bg = CreateSolidBrush(RGB(0xFA,0xFA,0xFA));
+    bool dark = DarkBg(g_chromeBg);
+    COLORREF fg = dark ? RGB(0xE0,0xE0,0xE0) : RGB(0x20,0x20,0x20);
+    COLORREF line = dark ? RGB(0x40,0x40,0x40) : RGB(0xC8,0xC8,0xC8);
+    HBRUSH bg = CreateSolidBrush(g_chromeBg);
     FillRect(hdc, &rc, bg); DeleteObject(bg);
     int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(hwnd), 96);
     int x = 4;
@@ -120,29 +142,33 @@ static void Strip_Paint(HWND hwnd, StripCtx* c) {
         bool hover = (i == c->hover);
         RECT r = {x, 0, x + g_cfg.tabW, tabH};
         COLORREF fill = active ? g_cfg.colorActive : g_cfg.colorInactive;
-        if (hover && !active) fill = RGB(0xEB,0xEB,0xEB);
+        if (!g_cfg.loaded) {  // no config: derive from chrome for theme match
+            fill = active ? (dark ? RGB(0x3A,0x96,0xDD) : RGB(0x00,0x78,0xD7))
+                          : Shift(g_chromeBg, dark ? 18 : -14);
+        }
+        if (hover && !active) fill = Shift(fill, dark ? 12 : -8);
         HBRUSH b = CreateSolidBrush(fill);
         FillRect(hdc, &r, b); DeleteObject(b);
         // top accent line on active tab
-        HPEN p = CreatePen(PS_SOLID, 2, active ? RGB(0x00,0x78,0xD7) : RGB(0xC8,0xC8,0xC8));
+        HPEN p = CreatePen(PS_SOLID, 2, active ? (dark ? RGB(0x4A,0xA8,0xE8) : RGB(0x00,0x78,0xD7)) : line);
         HPEN op = (HPEN)SelectObject(hdc, p);
         MoveToEx(hdc, r.left, r.top + 1, nullptr);
         LineTo(hdc, r.right, r.top + 1);
         SelectObject(hdc, op); DeleteObject(p);
         // bottom separator
-        HPEN p2 = CreatePen(PS_SOLID, 1, RGB(0xC8,0xC8,0xC8));
+        HPEN p2 = CreatePen(PS_SOLID, 1, line);
         op = (HPEN)SelectObject(hdc, p2);
         MoveToEx(hdc, r.left, r.bottom - 1, nullptr);
         LineTo(hdc, r.right, r.bottom - 1);
         SelectObject(hdc, op); DeleteObject(p2);
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, active ? RGB(0xFF,0xFF,0xFF) : RGB(0x20,0x20,0x20));
+        SetTextColor(hdc, active ? RGB(0xFF,0xFF,0xFF) : fg);
         TextOutW(hdc, r.left + 8, r.top + (tabH - 16) / 2,
                  c->tabs[i].title, (int)wcslen(c->tabs[i].title));
         // close button
         int cx = r.right - 16;
         int cy = r.top + (tabH - 12) / 2;
-        HPEN pc = CreatePen(PS_SOLID, 1, (i == c->hoverClose) ? RGB(0xB0,0x00,0x00) : RGB(0x80,0x80,0x80));
+        HPEN pc = CreatePen(PS_SOLID, 1, (i == c->hoverClose) ? RGB(0xB0,0x00,0x00) : fg);
         op = (HPEN)SelectObject(hdc, pc);
         MoveToEx(hdc, cx + 3, cy + 3, nullptr);
         LineTo(hdc, cx + 9, cy + 9);
@@ -151,7 +177,7 @@ static void Strip_Paint(HWND hwnd, StripCtx* c) {
         SelectObject(hdc, op); DeleteObject(pc);
         x += g_cfg.tabW;
     }
-    SetBkMode(hdc, TRANSPARENT); SetTextColor(hdc, RGB(0x20,0x20,0x20));
+    SetBkMode(hdc, TRANSPARENT); SetTextColor(hdc, fg);
     TextOutW(hdc, x + 6, 6, L"+", 1);
     EndPaint(hwnd, &ps);
 }
@@ -290,8 +316,6 @@ struct FrameCtx {
     HWND strip = nullptr;
     IShellBrowser* browser = nullptr;
     int subId = 1;
-    bool baseSet = false;   // inner-pane original client rect captured once
-    int bx = 0, by = 0, bw = 0, bh = 0;
     FrameCtx* next = nullptr;
 };
 
@@ -310,6 +334,7 @@ static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
 static HHOOK g_keyboardHook = nullptr;
 static void UninstallKeyboardHook();
 static HWND FindInnerPane(HWND root);
+static HWND FindReBar(HWND root);
 
 static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                   UINT_PTR /*idSubclass*/, DWORD_PTR /*refData*/) {
@@ -326,21 +351,37 @@ static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(hwnd), 96);
         if (!fc->inner || !IsWindow(fc->inner)) fc->inner = FindInnerPane(hwnd);
         if (fc->inner && IsWindow(fc->inner)) {
-            // capture the pane's original client rect ONCE; derive every layout
-            // from it so repeated WM_SIZE never accumulates drift.
-            if (!fc->baseSet) {
+            // Anchor to the ReBar (address band): Explorer keeps it correctly
+            // positioned every layout, so deriving from it is idempotent and
+            // never drifts (unlike caching the pane rect, which goes stale when
+            // the window is moved/resized while off-screen).
+            HWND rebar = FindReBar(hwnd);
+            RECT anchor;
+            bool have = false;
+            if (rebar && IsWindow(rebar)) {
+                GetWindowRect(rebar, &anchor);
+                POINT tl = {anchor.left, anchor.bottom};
+                ScreenToClient(hwnd, &tl);
+                anchor.left = tl.x; anchor.top = tl.y;
+                have = true;
+            } else {
+                // fallback: top of inner pane
                 RECT ir; GetWindowRect(fc->inner, &ir);
-                int w0 = ir.right - ir.left, h0 = ir.bottom - ir.top;
-                if (w0 > 0 && h0 > tabH) {  // pane not laid out yet; wait
-                    POINT tl = {ir.left, ir.top}; ScreenToClient(hwnd, &tl);
-                    fc->bx = tl.x; fc->by = tl.y;
-                    fc->bw = w0; fc->bh = h0;
-                    fc->baseSet = true;
-                }
+                POINT tl = {ir.left, ir.top};
+                ScreenToClient(hwnd, &tl);
+                anchor.left = tl.x; anchor.top = tl.y;
+                anchor.right = ir.right - ir.left; anchor.bottom = 0;
+                have = true;
             }
-            if (fc->baseSet) {
-                MoveWindow(fc->strip, fc->bx, fc->by, fc->bw, tabH, TRUE);
-                MoveWindow(fc->inner, fc->bx, fc->by + tabH, fc->bw, fc->bh - tabH, TRUE);
+            if (have) {
+                int x = anchor.left;
+                int y = anchor.top;              // just below the address band
+                int w = rc.right - x;            // full to right edge
+                RECT ir; GetWindowRect(fc->inner, &ir);
+                POINT bl = {ir.left, ir.bottom}; ScreenToClient(hwnd, &bl);
+                int bottom = bl.y;               // stays above the status bar
+                MoveWindow(fc->strip, x, y, w, tabH, TRUE);
+                MoveWindow(fc->inner, x, y + tabH, w, bottom - (y + tabH), TRUE);
                 BringWindowToTop(fc->strip);
             }
         } else {
@@ -425,6 +466,34 @@ static HWND FindInnerPane(HWND root) {
     return c.found;
 }
 
+static HWND FindReBar(HWND root) {
+    struct Ctx { HWND found; } c{nullptr};
+    EnumChildWindows(root, [](HWND h, LPARAM lp)->BOOL {
+        wchar_t cls[64];
+        GetClassNameW(h, cls, 64);
+        if (lstrcmpW(cls, L"ReBarWindow32") == 0) {
+            RECT r; GetWindowRect(h, &r);
+            if (r.right - r.left > 200) { reinterpret_cast<Ctx*>(lp)->found = h; return FALSE; }
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&c));
+    return c.found;
+}
+
+// Detect Explorer's theme from the registry (reliable even when the window is
+// off-screen, where pixel sampling returns black). AppsUseLightTheme=0 => dark.
+static void SampleChrome(HWND /*frame*/) {
+    DWORD light = 1, sz = sizeof(light);
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            0, KEY_READ, &k) == ERROR_SUCCESS) {
+        RegQueryValueExW(k, L"AppsUseLightTheme", nullptr, nullptr, (BYTE*)&light, &sz);
+        RegCloseKey(k);
+    }
+    g_chromeBg = light ? RGB(0xF3,0xF3,0xF3) : RGB(0x20,0x20,0x20);
+}
+
 static void HookFrame(HWND browserWin, IShellBrowser* browser) {
     if (!browserWin) return;
     HWND frame = GetAncestor(browserWin, GA_ROOT);
@@ -436,6 +505,7 @@ static void HookFrame(HWND browserWin, IShellBrowser* browser) {
     }
     Cfg_Load();
     Strip_RegisterClass();
+    SampleChrome(frame);
     FrameCtx* fc = new FrameCtx();
     fc->frame = frame;
     fc->inner = FindInnerPane(frame);
@@ -548,10 +618,126 @@ public:
     STDMETHODIMP LockServer(BOOL) { return S_OK; }
 };
 
+// ---------- shared: open folder in a new tab of the active frame ----------
+static void OpenInNewTab(const wchar_t* path) {
+    if (!path || !path[0]) return;
+    FrameCtx* fc = g_frame ? (FrameCtx*)GetPropW(g_frame, FRAME_PROP) : nullptr;
+    if (!fc || !fc->strip) return;
+    StripCtx* c = Strip_Get(fc->strip);
+    if (!c || c->count >= MAX_TABS) return;
+    TabInfo& t = c->tabs[c->count];
+    lstrcpynW(t.path, path, 260);
+    const wchar_t* name = PathFindFileNameW(path);
+    lstrcpynW(t.title, (name && *name) ? name : path, 64);
+    c->count++;
+    c->active = c->count - 1;
+    NavigateTab(fc, t.path);
+    InvalidateRect(fc->strip, nullptr, TRUE);
+}
+
+// ---------- context-menu handler (right-click folder -> new tab) ----------
+class QTTabMenu : public IShellExtInit, public IContextMenu {
+public:
+    QTTabMenu() { InterlockedIncrement(&g_lockCount); }
+    ~QTTabMenu() { InterlockedDecrement(&g_lockCount); }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == IID_IShellExtInit)
+            *ppv = static_cast<IShellExtInit*>(this);
+        else if (riid == IID_IContextMenu)
+            *ppv = static_cast<IContextMenu*>(this);
+        if (*ppv) { AddRef(); return S_OK; }
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&m_ref); }
+    STDMETHODIMP_(ULONG) Release() {
+        LONG r = InterlockedDecrement(&m_ref);
+        if (r == 0) { delete this; return 0; }
+        return r;
+    }
+
+    // IShellExtInit: capture the clicked folder path.
+    STDMETHODIMP Initialize(LPCITEMIDLIST pidlFolder, IDataObject* pdtobj,
+                            HKEY hkeyProgID) {
+        m_path[0] = 0;
+        if (pidlFolder) {
+            WCHAR buf[260] = {0};
+            if (SHGetPathFromIDListW(pidlFolder, buf)) lstrcpynW(m_path, buf, 260);
+        }
+        if ((!m_path[0]) && pdtobj) {
+            FORMATETC fe = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            STGMEDIUM st = {0};
+            if (SUCCEEDED(pdtobj->GetData(&fe, &st)) && st.hGlobal) {
+                HDROP h = (HDROP)st.hGlobal;
+                UINT n = DragQueryFileW(h, 0, m_path, 260);
+                if (n == 0 && DragQueryFileW(h, 0, nullptr, 0) == 0) {
+                    // background drop: no file; leave empty
+                }
+                ReleaseStgMedium(&st);
+            }
+        }
+        return S_OK;
+    }
+
+    STDMETHODIMP QueryContextMenu(HMENU hmenu, UINT index, UINT idCmd,
+                                  UINT, UINT flags) {
+        if (flags & CMF_DEFAULTONLY) return E_FAIL;
+        const wchar_t* label = L"Open in new tab";
+        InsertMenuW(hmenu, index, MF_STRING | MF_BYPOSITION, idCmd, label);
+        m_idCmd = idCmd;
+        return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 1);
+    }
+
+    STDMETHODIMP InvokeCommand(LPCMINVOKECOMMANDINFO ici) {
+        if (!ici || ici->cbSize == 0) return E_INVALIDARG;
+        if (HIWORD(ici->lpVerb) != 0) return E_INVALIDARG; // only our verb 0
+        if (m_path[0]) OpenInNewTab(m_path);
+        return S_OK;
+    }
+
+    STDMETHODIMP GetCommandString(UINT_PTR, UINT uFlags, UINT*, LPSTR, UINT) {
+        if (uFlags == GCS_HELPTEXT) return E_NOTIMPL;
+        return E_NOTIMPL;
+    }
+
+private:
+    LONG m_ref = 1;
+    UINT m_idCmd = 0;
+    wchar_t m_path[260] = {0};
+};
+
+// ---------- context-menu factory ----------
+class QTTabMenuFactory : public IClassFactory {
+public:
+    QTTabMenuFactory() { InterlockedIncrement(&g_lockCount); }
+    ~QTTabMenuFactory() { InterlockedDecrement(&g_lockCount); }
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == IID_IClassFactory)
+            *ppv = static_cast<IClassFactory*>(this);
+        return *ppv ? S_OK : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() { return 1; }
+    STDMETHODIMP_(ULONG) Release() { return 1; }
+    STDMETHODIMP CreateInstance(IUnknown* outer, REFIID riid, void** ppv) {
+        if (outer) return CLASS_E_NOAGGREGATION;
+        QTTabMenu* obj = new QTTabMenu();
+        HRESULT hr = obj->QueryInterface(riid, ppv);
+        obj->Release();
+        return hr;
+    }
+    STDMETHODIMP LockServer(BOOL) { return S_OK; }
+};
+
 // ---------- exports ----------
 STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv) {
-    if (rclsid != CLSID_QTTabBarLite) return CLASS_E_CLASSNOTAVAILABLE;
-    QTTabBarFactory* f = new QTTabBarFactory();
+    IClassFactory* f = nullptr;
+    if (rclsid == CLSID_QTTabBarLite) f = new QTTabBarFactory();
+    else if (rclsid == CLSID_QTTabMenu) f = new QTTabMenuFactory();
+    else return CLASS_E_CLASSNOTAVAILABLE;
     HRESULT hr = f->QueryInterface(riid, ppv);
     f->Release();
     return hr;
@@ -591,14 +777,43 @@ STDAPI DllRegisterServer() {
 
     StringCchPrintfW(p, 256, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects\\%s", clsid);
     SetReg(HKEY_LOCAL_MACHINE, p, nullptr, clsid);
+
+    // Context-menu handler: register CLSID + hook onto folders.
+    wchar_t mclsid[64]; StringFromGUID2(CLSID_QTTabMenu, mclsid, 64);
+    StringCchPrintfW(p, 256, L"CLSID\\%s", mclsid);
+    SetReg(HKEY_CLASSES_ROOT, p, nullptr, L"QTTabBarLite New Tab");
+    StringCchPrintfW(p, 256, L"CLSID\\%s\\InprocServer32", mclsid);
+    SetReg(HKEY_CLASSES_ROOT, p, nullptr, mod);
+    SetReg(HKEY_CLASSES_ROOT, p, L"ThreadingModel", L"Apartment");
+    // HKCU per-user context-menu registration (no admin).
+    StringCchPrintfW(p, 256, L"Software\\Classes\\CLSID\\%s\\InprocServer32", mclsid);
+    SetReg(HKEY_CURRENT_USER, p, nullptr, mod);
+    SetReg(HKEY_CURRENT_USER, p, L"ThreadingModel", L"Apartment");
+    StringCchPrintfW(p, 256, L"Software\\Classes\\Directory\\shellex\\ContextMenuHandlers\\QTTabBarLite");
+    SetReg(HKEY_CURRENT_USER, p, nullptr, mclsid);
+    StringCchPrintfW(p, 256, L"Software\\Classes\\Folder\\shellex\\ContextMenuHandlers\\QTTabBarLite");
+    SetReg(HKEY_CURRENT_USER, p, nullptr, mclsid);
+    StringCchPrintfW(p, 256, L"Software\\Classes\\Directory\\Background\\shellex\\ContextMenuHandlers\\QTTabBarLite");
+    SetReg(HKEY_CURRENT_USER, p, nullptr, mclsid);
     return S_OK;
 }
 
 STDAPI DllUnregisterServer() {
     wchar_t clsid[64]; StringFromGUID2(CLSID_QTTabBarLite, clsid, 64);
+    wchar_t mclsid[64]; StringFromGUID2(CLSID_QTTabMenu, mclsid, 64);
     wchar_t p[256];
     StringCchPrintfW(p, 256, L"CLSID\\%s", clsid);
     RegDeleteTreeW(HKEY_CLASSES_ROOT, p);
+    StringCchPrintfW(p, 256, L"CLSID\\%s", mclsid);
+    RegDeleteTreeW(HKEY_CLASSES_ROOT, p);
+    StringCchPrintfW(p, 256, L"Software\\Classes\\CLSID\\%s", mclsid);
+    RegDeleteTreeW(HKEY_CURRENT_USER, p);
+    StringCchPrintfW(p, 256, L"Software\\Classes\\Directory\\shellex\\ContextMenuHandlers\\QTTabBarLite");
+    RegDeleteTreeW(HKEY_CURRENT_USER, p);
+    StringCchPrintfW(p, 256, L"Software\\Classes\\Folder\\shellex\\ContextMenuHandlers\\QTTabBarLite");
+    RegDeleteTreeW(HKEY_CURRENT_USER, p);
+    StringCchPrintfW(p, 256, L"Software\\Classes\\Directory\\Background\\shellex\\ContextMenuHandlers\\QTTabBarLite");
+    RegDeleteTreeW(HKEY_CURRENT_USER, p);
     StringCchPrintfW(p, 256, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved\\%s", clsid);
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, p);
     StringCchPrintfW(p, 256, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShellServiceObjects\\%s", clsid);
