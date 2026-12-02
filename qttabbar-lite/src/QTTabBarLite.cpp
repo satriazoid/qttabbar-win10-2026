@@ -30,8 +30,8 @@ static LONG g_lockCount = 0;
 struct Cfg {
     int tabW = 120;
     int tabH = 29;
-    COLORREF colorActive   = RGB(0xF3,0xF3,0xF3);
-    COLORREF colorInactive = RGB(0xE1,0xE1,0xE1);
+    COLORREF colorActive   = RGB(0x00,0x78,0xD7);
+    COLORREF colorInactive = RGB(0xE6,0xE6,0xE6);
     bool loaded = false;
 };
 static Cfg g_cfg;
@@ -136,7 +136,7 @@ static void Strip_Paint(HWND hwnd, StripCtx* c) {
         LineTo(hdc, r.right, r.bottom - 1);
         SelectObject(hdc, op); DeleteObject(p2);
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, RGB(0x20,0x20,0x20));
+        SetTextColor(hdc, active ? RGB(0xFF,0xFF,0xFF) : RGB(0x20,0x20,0x20));
         TextOutW(hdc, r.left + 8, r.top + (tabH - 16) / 2,
                  c->tabs[i].title, (int)wcslen(c->tabs[i].title));
         // close button
@@ -284,15 +284,14 @@ static HWND Strip_Create(HWND parent) {
 }
 
 // ---------- frame subclass ----------
-struct ChildBase { HWND h; RECT r; };
 struct FrameCtx {
-    HWND frame = nullptr;
+    HWND frame = nullptr;   // top-level cabinet frame (strip parent)
+    HWND inner = nullptr;   // ShellTabWindowClass (file pane); resized to make room
     HWND strip = nullptr;
     IShellBrowser* browser = nullptr;
     int subId = 1;
-    ChildBase base[24];
-    int nbase = 0;
-    HWND shellView = nullptr;   // panah file (Shell Tab) untuk geser bawah strip
+    bool baseSet = false;   // inner-pane original client rect captured once
+    int bx = 0, by = 0, bw = 0, bh = 0;
     FrameCtx* next = nullptr;
 };
 
@@ -310,58 +309,42 @@ static void NavigateTab(FrameCtx* fc, const wchar_t* path) {
 
 static HHOOK g_keyboardHook = nullptr;
 static void UninstallKeyboardHook();
-
-// Push Explorer's own children down by tabH so the strip gets its own row.
-// Baseline rects captured once; each WM_SIZE restores baseline then offsets,
-// so repeated resizes don't accumulate drift.
-static void ReflowChildren(FrameCtx* fc, int tabH) {
-    HWND frame = fc->frame;
-    if (fc->nbase == 0) {
-        HWND ch = GetWindow(frame, GW_CHILD);
-        while (ch && fc->nbase < 24) {
-            if (ch != fc->strip) {
-                RECT r; GetWindowRect(ch, &r);
-                fc->base[fc->nbase].h = ch;
-                fc->base[fc->nbase].r = r;
-                fc->nbase++;
-            }
-            ch = GetWindow(ch, GW_HWNDNEXT);
-        }
-    }
-    int big = -1; LONG bigArea = 0;
-    for (int i = 0; i < fc->nbase; ++i) {
-        RECT r = fc->base[i].r;
-        LONG a = (LONG)(r.right - r.left) * (r.bottom - r.top);
-        if (a > bigArea) { bigArea = a; big = i; }
-    }
-    POINT tl = {0, 0}; ClientToScreen(frame, &tl);
-    for (int i = 0; i < fc->nbase; ++i) {
-        RECT r = fc->base[i].r;
-        int x = r.left - tl.x, y = r.top - tl.y;
-        int w = r.right - r.left, h = r.bottom - r.top;
-        y += tabH;
-        if (i == big) h -= tabH;  // shrink main file list, keep its bottom
-        if (h < 0) h = 0;
-        MoveWindow(fc->base[i].h, x, y, w, h, TRUE);
-    }
-}
+static HWND FindInnerPane(HWND root);
 
 static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                   UINT_PTR /*idSubclass*/, DWORD_PTR /*refData*/) {
     FrameCtx* fc = (FrameCtx*)GetPropW(hwnd, FRAME_PROP);
     if (!fc) return DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_TIMER && wp == 1) {
+        KillTimer(hwnd, 1);
+        PostMessageW(hwnd, WM_SIZE, 0, 0);
+        return 0;
+    }
     if (msg == WM_SIZE && fc->strip) {
-        LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);  // Explorer lays out first
+        LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);  // let Explorer lay out first
         RECT rc; GetClientRect(hwnd, &rc);
         int tabH = MulDiv(g_cfg.tabH, (int)Strip_Dpi(hwnd), 96);
-        // 1) Pindahkan strip ke baris paling atas (y=0)
-        MoveWindow(fc->strip, 0, 0, rc.right, tabH, TRUE);
-        BringWindowToTop(fc->strip);
-        // 2) Geser panah file (ShellTabWindowClass) kebawah sebesar tabH
-        if (fc->shellView && IsWindow(fc->shellView)) {
-            RECT sr; GetWindowRect(fc->shellView, &sr);
-            POINT tl = {sr.left, sr.top}; ClientToScreen(fc->frame, &tl); ScreenToClient(fc->frame, &tl);
-            MoveWindow(fc->shellView, tl.x, tl.y + tabH, sr.right - sr.left, sr.bottom - sr.top, TRUE);
+        if (!fc->inner || !IsWindow(fc->inner)) fc->inner = FindInnerPane(hwnd);
+        if (fc->inner && IsWindow(fc->inner)) {
+            // capture the pane's original client rect ONCE; derive every layout
+            // from it so repeated WM_SIZE never accumulates drift.
+            if (!fc->baseSet) {
+                RECT ir; GetWindowRect(fc->inner, &ir);
+                int w0 = ir.right - ir.left, h0 = ir.bottom - ir.top;
+                if (w0 > 0 && h0 > tabH) {  // pane not laid out yet; wait
+                    POINT tl = {ir.left, ir.top}; ScreenToClient(hwnd, &tl);
+                    fc->bx = tl.x; fc->by = tl.y;
+                    fc->bw = w0; fc->bh = h0;
+                    fc->baseSet = true;
+                }
+            }
+            if (fc->baseSet) {
+                MoveWindow(fc->strip, fc->bx, fc->by, fc->bw, tabH, TRUE);
+                MoveWindow(fc->inner, fc->bx, fc->by + tabH, fc->bw, fc->bh - tabH, TRUE);
+                BringWindowToTop(fc->strip);
+            }
+        } else {
+            MoveWindow(fc->strip, 0, 0, rc.right, tabH, TRUE);
         }
         return r;
     } else if (msg == WM_NCDESTROY) {
@@ -428,6 +411,20 @@ static void UninstallKeyboardHook() {
     }
 }
 
+static HWND FindInnerPane(HWND root) {
+    struct Ctx { HWND found; } c{nullptr};
+    EnumChildWindows(root, [](HWND h, LPARAM lp)->BOOL {
+        wchar_t cls[64];
+        GetClassNameW(h, cls, 64);
+        if (lstrcmpW(cls, L"ShellTabWindowClass") == 0) {
+            reinterpret_cast<Ctx*>(lp)->found = h;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&c));
+    return c.found;
+}
+
 static void HookFrame(HWND browserWin, IShellBrowser* browser) {
     if (!browserWin) return;
     HWND frame = GetAncestor(browserWin, GA_ROOT);
@@ -441,18 +438,17 @@ static void HookFrame(HWND browserWin, IShellBrowser* browser) {
     Strip_RegisterClass();
     FrameCtx* fc = new FrameCtx();
     fc->frame = frame;
+    fc->inner = FindInnerPane(frame);
     fc->strip = Strip_Create(frame);
     if (browser) { fc->browser = browser; browser->AddRef(); }
-    // Capture the inner file-list window so we can push it down later
-    if (fc->browser) {
-        fc->browser->GetWindow(&fc->shellView);
-    }
     fc->next = g_frameList;
     g_frameList = fc;
     SetPropW(frame, FRAME_PROP, fc);
     SetWindowSubclass(frame, FrameProc, fc->subId, 0);
     g_frame = frame;
     InstallKeyboardHook();
+    PostMessageW(frame, WM_SIZE, 0, 0);  // force initial strip layout
+    SetTimer(frame, 1, 400, nullptr);    // retry once pane is laid out
 }
 
 // ---------- COM object ----------
