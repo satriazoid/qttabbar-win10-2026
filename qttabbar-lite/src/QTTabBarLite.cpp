@@ -34,8 +34,6 @@ static LONG g_lockCount = 0;
 struct Cfg {
     int tabW = 120;
     int tabH = 29;
-    COLORREF colorActive   = RGB(0x00,0x78,0xD7);
-    COLORREF colorInactive = RGB(0xE6,0xE6,0xE6);
     bool loaded = false;
 };
 static Cfg g_cfg;
@@ -92,8 +90,8 @@ static void Cfg_Load() {
     int v;
     if (GrabInt(buf, "<TabWidth>", &v) && v >= 40 && v <= 400) g_cfg.tabW = v;
     if (GrabInt(buf, "<TabHeight>", &v) && v >= 16 && v <= 80) g_cfg.tabH = v;
-    if (GrabInt(buf, "<ColorActive>", &v))   g_cfg.colorActive = (COLORREF)v;
-    if (GrabInt(buf, "<ColorInactive>", &v)) g_cfg.colorInactive = (COLORREF)v;
+    // Color tags are intentionally ignored: colors are theme-derived so they
+    // stay correct in dark/light mode. Stale light values would break dark mode.
 }
 
 // ---------- strip ----------
@@ -127,9 +125,7 @@ static UINT Strip_Dpi(HWND hwnd) {
     return dpi ? dpi : 96;
 }
 
-static void Strip_Paint(HWND hwnd, StripCtx* c) {
-    PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
-    RECT rc; GetClientRect(hwnd, &rc);
+static void Strip_Render(HDC hdc, HWND hwnd, StripCtx* c, const RECT& rc) {
     bool dark = DarkBg(g_chromeBg);
     COLORREF fg = dark ? RGB(0xE0,0xE0,0xE0) : RGB(0x20,0x20,0x20);
     COLORREF line = dark ? RGB(0x40,0x40,0x40) : RGB(0xC8,0xC8,0xC8);
@@ -141,11 +137,15 @@ static void Strip_Paint(HWND hwnd, StripCtx* c) {
         bool active = (i == c->active);
         bool hover = (i == c->hover);
         RECT r = {x, 0, x + g_cfg.tabW, tabH};
-        COLORREF fill = active ? g_cfg.colorActive : g_cfg.colorInactive;
-        if (!g_cfg.loaded) {  // no config: derive from chrome for theme match
-            fill = active ? (dark ? RGB(0x3A,0x96,0xDD) : RGB(0x00,0x78,0xD7))
-                          : Shift(g_chromeBg, dark ? 18 : -14);
-        }
+        // Colors are always theme-derived so the strip never clashes with a
+        // dark Explorer. Active = accent blue; inactive = chrome slightly
+        // lightened (dark) or darkened (light). Config color overrides are not
+        // applied here because stale light values would break dark mode.
+        COLORREF fill;
+        if (active)
+            fill = dark ? RGB(0x3A,0x96,0xDD) : RGB(0x00,0x78,0xD7);
+        else
+            fill = Shift(g_chromeBg, dark ? 22 : -14);
         if (hover && !active) fill = Shift(fill, dark ? 12 : -8);
         HBRUSH b = CreateSolidBrush(fill);
         FillRect(hdc, &r, b); DeleteObject(b);
@@ -179,6 +179,25 @@ static void Strip_Paint(HWND hwnd, StripCtx* c) {
     }
     SetBkMode(hdc, TRANSPARENT); SetTextColor(hdc, fg);
     TextOutW(hdc, x + 6, 6, L"+", 1);
+}
+
+static void Strip_Paint(HWND hwnd, StripCtx* c) {
+    PAINTSTRUCT ps; HDC hdcScreen = BeginPaint(hwnd, &ps);
+    RECT rc; GetClientRect(hwnd, &rc);
+    if (rc.right <= rc.left || rc.bottom <= rc.top) { EndPaint(hwnd, &ps); return; }
+
+    // Double-buffer: compose the whole strip in memory, then blit once. Avoids
+    // the white flash on resize (unpainted background showing through mid-repaint).
+    HDC hdc = CreateCompatibleDC(hdcScreen);
+    HBITMAP bmp = CreateCompatibleBitmap(hdcScreen, rc.right, rc.bottom);
+    HBITMAP obmp = (HBITMAP)SelectObject(hdc, bmp);
+
+    Strip_Render(hdc, hwnd, c, rc);
+
+    BitBlt(hdcScreen, 0, 0, rc.right, rc.bottom, hdc, 0, 0, SRCCOPY);
+    SelectObject(hdc, obmp);
+    DeleteObject(bmp);
+    DeleteDC(hdc);
     EndPaint(hwnd, &ps);
 }
 
@@ -207,6 +226,7 @@ static bool PickFolder(HWND owner, wchar_t* out, int cch) {
 static LRESULT CALLBACK StripProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     StripCtx* c = Strip_Get(hwnd);
     switch (msg) {
+    case WM_ERASEBKGND: return 1;  // background fully painted in WM_PAINT (no flash)
     case WM_PAINT: if (c) Strip_Paint(hwnd, c); return 0;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
     case WM_KEYDOWN:
@@ -294,6 +314,7 @@ static void Strip_RegisterClass() {
     wc.hInstance = g_hInst;
     wc.lpszClassName = STRIP_CLASS;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;  // painted entirely in WM_PAINT (no flash)
     RegisterClassExW(&wc);
 }
 
@@ -380,8 +401,18 @@ static LRESULT CALLBACK FrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                 RECT ir; GetWindowRect(fc->inner, &ir);
                 POINT bl = {ir.left, ir.bottom}; ScreenToClient(hwnd, &bl);
                 int bottom = bl.y;               // stays above the status bar
-                MoveWindow(fc->strip, x, y, w, tabH, TRUE);
-                MoveWindow(fc->inner, x, y + tabH, w, bottom - (y + tabH), TRUE);
+                int ph = bottom - (y + tabH);
+                if (ph < 0) ph = 0;
+                // Atomic move of both children in one pass: no intermediate
+                // frame where a gap shows a white sliver during resize.
+                HDWP dwp = BeginDeferWindowPos(2);
+                if (dwp) {
+                    dwp = DeferWindowPos(dwp, fc->strip, HWND_TOP, x, y, w, tabH,
+                                         SWP_NOACTIVATE);
+                    dwp = DeferWindowPos(dwp, fc->inner, nullptr, x, y + tabH, w, ph,
+                                         SWP_NOACTIVATE | SWP_NOZORDER);
+                    if (dwp) EndDeferWindowPos(dwp);
+                }
                 BringWindowToTop(fc->strip);
             }
         } else {
