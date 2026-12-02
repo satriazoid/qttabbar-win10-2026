@@ -3,9 +3,7 @@
 ## KI-1 Tab navigasi shell (selesai)
 Klik tab / Ctrl+TAB pindah folder via `IShellBrowser::BrowseObject`.
 `+` buka folder picker; tab baru navigasi ke folder terpilih.
-Strip punya baris sendiri di bawah search/address row; inner pane
-(`ShellTabWindowClass`) di-resize pendek, DirectUI relayout anak sendiri.
-Folder view tidak tertutup, skema layout Explorer utuh.
+Strip overlay di bawah search/address row; pane DirectUI **tidak** di-resize.
 Belum ada: sync lintas-window, drag-reorder, history per-tab.
 
 ## KI-2 Ctrl+TAB butuh fokus strip (selesai)
@@ -17,10 +15,12 @@ Explorer. Ctrl+TAB / Ctrl+Shift+TAB pindah tab tanpa perlu fokus strip.
 Window lama kehilangan strip (subclass dilepas). Perlu vektor per-HWND untuk
 multi-instance.
 
-## KI-4 Overlay, bukan reflow (selesai)
-Strip di baris sendiri di bawah address bar; inner pane digeser turun &
-dipendekkan. Layout di-anchor ke ReBar (address band) tiap `WM_SIZE` → idempoten,
-tak ada drift. Tak menutupi toolbar/address/folder view.
+## KI-4 Overlay, pane tak di-resize (selesai)
+Strip overlay child dari frame, di-anchor ke bawah ReBar (address band) tiap
+`WM_SIZE`. Hanya strip yang di-`MoveWindow`; pane DirectUI (`ShellTabWindowClass`)
+**tidak** disentuh → tak ada flicker/lag/tabrakan, Explorer stabil.
+Catatan: menutupi ~29px baris header (kolom/"Quick access"); isi folder utuh.
+ReBar band-insert (`RB_INSERTBAND`) ditolak Explorer build ini → overlay dipakai.
 
 ## KI-5 DPI (selesai)
 Tinggi tab di-scale via `MulDiv(tabH, dpi, 96)` (`GetDpiForWindow`/`Strip_Dpi`).

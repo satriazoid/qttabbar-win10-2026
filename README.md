@@ -49,9 +49,12 @@ The per-user path writes `HKCU\Software\Classes\CLSID\...` plus a `ShellServiceO
   CLSID `{...0002}`). Also on folder background.
 - Strip background matches Explorer's theme (reads `AppsUseLightTheme`); tabs
   use adaptive colors so nothing clashes with Explorer's own scheme.
+- Strip is an overlay child of the frame, anchored under the address band; the
+  DirectUI file pane is never resized (no flicker/lag/instability). Tradeoff: it
+  covers ~29px of the column/"Quick access" header row; folder contents stay intact.
 - Tabs are per-window; no cross-window sync, no drag-reorder, no history.
 - Ctrl+TAB handled by a thread-local `WH_KEYBOARD` hook scoped to the Explorer UI thread.
-- Static MinGW link with -Os produces ~785 KB. Size not a constraint; layout follows Explorer's own scheme (strip below the search/address row, DirectUI intact).
+- Static MinGW link with -Os produces ~785 KB. Size not a constraint; layout follows Explorer's own scheme (overlay below the search/address row, DirectUI intact).
 - Shell-service `IShellService` is declared locally (MinGW's `shdeprecated.h` ships a different `IShellService`).
 
 See `docs/prd.md` & `docs/architecture.md` for full design.
